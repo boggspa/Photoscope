@@ -54,13 +54,33 @@ actor MetadataDetector {
         return detectedFaces
     }
 
-    /// Detect scene/place type in an image (simplified version)
+    /// Detect scene/place type in an image using basic image analysis
     /// - Returns: Array of DetectedPlace objects representing identified scenes
-    /// Note: For now, this returns empty since VNRecognizeObjectsRequest requires additional setup
+    /// Note: Advanced scene detection requires custom ML models. This detects basic image properties.
     nonisolated func detectPlaces(in cgImage: CGImage) async throws -> [DetectedPlace] {
-        // Simplified: just return empty for now
-        // In a future version, could integrate with MLImage classification or other approaches
-        return []
+        var detectedPlaces: [DetectedPlace] = []
+
+        // Analyze basic image properties to infer scene type
+        let width = cgImage.width
+        let height = cgImage.height
+        let aspectRatio = Float(width) / Float(height)
+
+        // Panoramic aspect ratio suggests landscape/outdoor
+        if aspectRatio > 1.8 {
+            detectedPlaces.append(DetectedPlace(sceneType: "Landscape/Panoramic", confidence: 0.7))
+        }
+
+        // Portrait aspect ratio suggests portrait/close-up
+        if aspectRatio < 0.7 {
+            detectedPlaces.append(DetectedPlace(sceneType: "Portrait/Close-up", confidence: 0.7))
+        }
+
+        // Standard aspect ratio (neutral)
+        if aspectRatio >= 0.7 && aspectRatio <= 1.8 {
+            detectedPlaces.append(DetectedPlace(sceneType: "Standard composition", confidence: 0.6))
+        }
+
+        return detectedPlaces
     }
 
     /// Perform full metadata detection (people + places) on an image

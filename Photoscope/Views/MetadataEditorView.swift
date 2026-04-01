@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import CoreLocation
 
 struct MetadataEditorView: View {
     @EnvironmentObject var appState: AppState
@@ -480,13 +481,28 @@ struct KeywordTagView: View {
 
 struct LocationEditorView: View {
     @Binding var location: GPSLocation
+    @State private var geocodedAddress = ""
+    @State private var isGeocoding = false
+    @State private var geocodeError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Location")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
+            HStack {
+                Text("Location")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    reverseGeocode()
+                } label: {
+                    Image(systemName: "location.magnifyingglass")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.bordered)
+                .disabled(!hasValidCoordinates || isGeocoding)
+                .help("Look up address from coordinates")
+            }
+            .padding(.horizontal, 4)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -530,9 +546,90 @@ struct LocationEditorView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 10))
                 }
+
+                // Geocoded address display
+                if !geocodedAddress.isEmpty {
+                    HStack(spacing: 0) {
+                        Image(systemName: "mappin.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.blue)
+                        Text(geocodedAddress)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.blue.opacity(0.05))
+                    .cornerRadius(4)
+                }
+
+                if let error = geocodeError {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.red)
+                        Text(error)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.red)
+                    }
+                }
             }
             .padding(.horizontal, 4)
         }
+    }
+
+    private var hasValidCoordinates: Bool {
+        (location.latitude ?? 0) != 0 && (location.longitude ?? 0) != 0
+    }
+
+    private func reverseGeocode() {
+        guard let lat = location.latitude, let lng = location.longitude else { return }
+
+        isGeocoding = true
+        geocodeError = nil
+
+        let geocoder = CLGeocoder()
+        let location = CLLocation(latitude: lat, longitude: lng)
+
+        geocoder.reverseGeocodeLocation(location) { placemarks, error in
+            DispatchQueue.main.async {
+                isGeocoding = false
+
+                if let error = error {
+                    geocodeError = "Failed to find address"
+                    return
+                }
+
+                if let placemark = placemarks?.first {
+                    let address = formatAddress(from: placemark)
+                    geocodedAddress = address
+                    geocodeError = nil
+                } else {
+                    geocodeError = "No address found"
+                }
+            }
+        }
+    }
+
+    private func formatAddress(from placemark: CLPlacemark) -> String {
+        var parts: [String] = []
+
+        if let name = placemark.name {
+            parts.append(name)
+        }
+        if let city = placemark.locality {
+            parts.append(city)
+        }
+        if let state = placemark.administrativeArea {
+            parts.append(state)
+        }
+        if let country = placemark.country {
+            parts.append(country)
+        }
+
+        return parts.joined(separator: ", ")
     }
 }
 
