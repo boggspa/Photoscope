@@ -34,6 +34,10 @@ struct ContentView: View {
         }
         .environmentObject(appState)
         .frame(minWidth: 1020, minHeight: 620)
+        .sheet(isPresented: $appState.showBatchMetadataEditor) {
+            BatchMetadataEditorView()
+                .environmentObject(appState)
+        }
     }
 }
 

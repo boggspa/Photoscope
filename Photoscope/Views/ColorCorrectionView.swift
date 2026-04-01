@@ -1,0 +1,596 @@
+//
+//  ColorCorrectionView.swift
+//  Photoscope
+//
+
+import SwiftUI
+
+struct ColorCorrectionView: View {
+    @EnvironmentObject var appState: AppState
+
+    /// Binding that routes to the active layer's adjustments or to the base.
+    private var activeAdj: Binding<ColorAdjustments> {
+        Binding(
+            get: { appState.activeAdjustments },
+            set: { appState.activeAdjustments = $0 }
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // ── Header ───────────────────────────────────────────────────────
+            HStack(spacing: 6) {
+                Text(appState.selectedLayerID == nil ? "Base" : (appState.selectedLayer?.name ?? "Layer"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                // Copy adjustments to clipboard
+                Button {
+                    appState.copyAdjustments()
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .help("Copy all adjustments from this photo")
+
+                // Paste adjustments from clipboard
+                Button {
+                    withAnimation { appState.pasteAdjustments() }
+                } label: {
+                    Image(systemName: "doc.on.clipboard")
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(appState.adjustmentClipboard != nil ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.secondary.opacity(0.4)))
+                .disabled(appState.adjustmentClipboard == nil)
+                .help("Paste adjustments from clipboard")
+
+                Divider().frame(height: 12)
+
+                Button("Reset") {
+                    withAnimation { appState.activeAdjustments = ColorAdjustments() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.bar)
+
+            Divider()
+
+            ScrollView {
+                VStack(spacing: 0) {
+
+                    // ── Transform ────────────────────────────────────────────
+                    TransformSection(transform: activeAdj.transform)
+                    SectionDivider()
+
+                    // ── Mask editor (correction layers only) ─────────────────
+                    if appState.selectedLayerID != nil {
+                        MaskEditorSection()
+                        SectionDivider()
+                    }
+
+                    // ── Tone ─────────────────────────────────────────────────
+                    GroupHeader("Tone")
+                    ParamSlider("Brightness",
+                                value: activeAdj.brightness,
+                                range: -1...1)
+                    ISOPickerRow(iso: activeAdj.iso)
+                    ParamSlider("Contrast",
+                                value: activeAdj.contrast,
+                                range: 0.5...2.0)
+                    ParamSlider("White Balance",
+                                value: activeAdj.whiteBalance,
+                                range: 2000...12000,
+                                unit: "K", format: "%.0f")
+                    ParamSlider("Tint",
+                                value: activeAdj.tint,
+                                range: -150...150,
+                                format: "%.0f")
+
+                    SectionDivider()
+
+                    // ── Range ────────────────────────────────────────────────
+                    GroupHeader("Range")
+                    ParamSlider("Highlights",
+                                value: activeAdj.highlights,
+                                range: -1...1)
+                    ParamSlider("Mids",
+                                value: activeAdj.mids,
+                                range: -1...1)
+                    ParamSlider("Shadows",
+                                value: activeAdj.shadows,
+                                range: -1...1)
+
+                    SectionDivider()
+
+                    // ── Colour ───────────────────────────────────────────────
+                    GroupHeader("Colour")
+                    ParamSlider("Vibrance",
+                                value: activeAdj.vibrance,
+                                range: -1...1)
+                    ParamSlider("Saturation",
+                                value: activeAdj.saturation,
+                                range: 0...2)
+
+                    SectionDivider()
+
+                    // ── Hue vs Hue ───────────────────────────────────────────
+                    HueVsHueSection(hvh: activeAdj.hueVsHue)
+
+                    SectionDivider()
+
+                    // ── Curves ───────────────────────────────────────────────
+                    CurvesSection(curves: activeAdj.curves)
+
+                    SectionDivider()
+
+                    // ── Finish ───────────────────────────────────────────────
+                    GroupHeader("Finish")
+                    ParamSlider("Vignette",
+                                value: activeAdj.vignette,
+                                range: 0...2)
+                    ParamSlider("Noise Reduction",
+                                value: activeAdj.noiseReduction,
+                                range: 0...1)
+
+                    SectionDivider()
+
+                    // ── FX ───────────────────────────────────────────────────
+                    FXSection(fx: activeAdj.fx)
+                }
+                .padding(.bottom, 8)
+            }
+        }
+    }
+}
+
+// MARK: - Mask editor section
+
+private struct MaskEditorSection: View {
+    @EnvironmentObject var appState: AppState
+
+    var body: some View {
+        // Guard with .contains so the view disappears before any binding fires
+        // on a stale index (e.g. during photo switch that clears correctionLayers).
+        if let id = appState.selectedLayerID,
+           appState.correctionLayers.contains(where: { $0.id == id }) {
+            MaskEditorContent(layer: Binding(
+                get: {
+                    // Re-resolve index on every access — never cache it.
+                    appState.correctionLayers.first(where: { $0.id == id })
+                        ?? CorrectionLayer(name: "")
+                },
+                set: { newValue in
+                    if let i = appState.correctionLayers.firstIndex(where: { $0.id == id }) {
+                        appState.correctionLayers[i] = newValue
+                    }
+                }
+            ))
+        }
+    }
+}
+
+private struct MaskEditorContent: View {
+    @EnvironmentObject var appState: AppState
+    @Binding var layer: CorrectionLayer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            GroupHeader("Layer")
+
+            // Name + blend mode on one row
+            HStack(spacing: 6) {
+                TextField("Layer name", text: $layer.name)
+                    .font(.system(size: 11))
+                    .textFieldStyle(.roundedBorder)
+                Picker("", selection: $layer.blendMode) {
+                    ForEach(LayerBlendMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 96)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+
+            // Opacity
+            ParamSlider("Opacity",
+                        value: $layer.opacity,
+                        range: 0...1)
+
+            GroupHeader("Mask")
+
+            // Mask type — menu style to stay compact
+            HStack {
+                Text("Type")
+                    .font(.system(size: 11))
+                Spacer()
+                Picker("", selection: $layer.mask.type) {
+                    ForEach(MaskType.allCases) { t in
+                        Label(t.rawValue, systemImage: t.icon).tag(t)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+
+            // Feather
+            ParamSlider("Feather",
+                        value: $layer.mask.params.feather,
+                        range: 0...0.5,
+                        format: "%.2f")
+
+            // Invert + Show Mask toggles
+            HStack {
+                Toggle("Invert", isOn: $layer.mask.params.invert)
+                    .font(.system(size: 11))
+                    .toggleStyle(.checkbox)
+                Spacer()
+                Toggle("Show Mask", isOn: $appState.showMaskOverlay)
+                    .font(.system(size: 11))
+                    .toggleStyle(.checkbox)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+// MARK: - Shared sub-views
+
+struct GroupHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View {
+        Text(title)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+    }
+}
+
+struct SectionDivider: View {
+    var body: some View {
+        Divider().padding(.horizontal, 8).padding(.top, 4)
+    }
+}
+
+// MARK: - Hue vs Hue section
+
+struct HueVsHueSection: View {
+    @Binding var hvh: HueVsHue
+    @State private var expanded = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    Text("Hue vs Hue")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    if !hvh.isIdentity {
+                        Button("Reset") {
+                            withAnimation { hvh = HueVsHue() }
+                        }
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(spacing: 0) {
+                    HueBandRow("Red",     band: $hvh.red,     hue: 0.0)
+                    HueBandRow("Yellow",  band: $hvh.yellow,  hue: 1/6)
+                    HueBandRow("Green",   band: $hvh.green,   hue: 2/6)
+                    HueBandRow("Cyan",    band: $hvh.cyan,    hue: 3/6)
+                    HueBandRow("Blue",    band: $hvh.blue,    hue: 4/6)
+                    HueBandRow("Magenta", band: $hvh.magenta, hue: 5/6)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+}
+
+struct HueBandRow: View {
+    let label: String
+    @Binding var band: HueBand
+    let hue: Double
+
+    init(_ label: String, band: Binding<HueBand>, hue: Double) {
+        self.label = label; self._band = band; self.hue = hue
+    }
+
+    private var swatch: Color { Color(hue: hue, saturation: 0.85, brightness: 0.9) }
+
+    var body: some View {
+        VStack(spacing: 1) {
+            HStack(spacing: 5) {
+                Circle().fill(swatch).frame(width: 7, height: 7)
+                Text(label).font(.system(size: 11))
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
+
+            HStack(spacing: 4) {
+                Text("H")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 10)
+                Slider(value: $band.hue, in: -30...30)
+                    .controlSize(.mini)
+                    .tint(swatch)
+                Text(band.hue == 0 ? "  0°" : String(format: "%+.0f°", band.hue))
+                    .font(.system(size: 9).monospacedDigit())
+                    .foregroundStyle(band.hue == 0 ? .tertiary : .primary)
+                    .frame(width: 28, alignment: .trailing)
+            }
+            .padding(.horizontal, 8)
+
+            HStack(spacing: 4) {
+                Text("S")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 10)
+                Slider(value: $band.sat, in: -1...1)
+                    .controlSize(.mini)
+                    .tint(swatch)
+                Text(band.sat == 0 ? "0.00" : String(format: "%+.2f", band.sat))
+                    .font(.system(size: 9).monospacedDigit())
+                    .foregroundStyle(band.sat == 0 ? .tertiary : .primary)
+                    .frame(width: 28, alignment: .trailing)
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 2)
+        }
+    }
+}
+
+// MARK: - Transform section
+
+struct TransformSection: View {
+    @Binding var transform: TransformSettings
+    @State private var expanded = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // ── Collapsible header ────────────────────────────────────────
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    Text("Transform")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    if !transform.isIdentity {
+                        Circle().fill(Color.accentColor).frame(width: 5, height: 5)
+                    }
+                    Spacer()
+                    if !transform.isIdentity {
+                        Button("Reset") { withAnimation { transform = TransformSettings() } }
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(spacing: 0) {
+                    // ── Orientation ───────────────────────────────────────
+                    GroupHeader("Orientation")
+                    HStack(spacing: 8) {
+                        TransformIconButton("arrow.left.and.right.righttriangle.left.righttriangle.right",
+                                           label: "Flip H", active: transform.flipH,
+                                           help: "Flip Horizontal") {
+                            transform.flipH.toggle()
+                        }
+                        TransformIconButton("arrow.up.and.down.righttriangle.up.righttriangle.down",
+                                           label: "Flip V", active: transform.flipV,
+                                           help: "Flip Vertical") {
+                            transform.flipV.toggle()
+                        }
+                        Spacer()
+                        TransformIconButton("rotate.left",  label: "90° CCW", active: false,
+                                           help: "Rotate 90° counter-clockwise") {
+                            transform.rotationSteps -= 1
+                        }
+                        TransformIconButton("rotate.right", label: "90° CW", active: false,
+                                           help: "Rotate 90° clockwise") {
+                            transform.rotationSteps += 1
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+
+                    // ── Straighten ────────────────────────────────────────
+                    GroupHeader("Straighten")
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Angle").font(.system(size: 11))
+                            Spacer()
+                            let total = transform.totalRotation
+                            Text(total == 0 ? "0°" : String(format: "%+.1f°", total))
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 54, alignment: .trailing)
+                        }
+                        Slider(value: $transform.fineAngle, in: -45...45)
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+
+                    // ── Crop ──────────────────────────────────────────────
+                    GroupHeader("Crop")
+                    ParamSlider("Top",    value: $transform.cropTop,    range: 0...49, unit: "%", format: "%.0f")
+                    ParamSlider("Bottom", value: $transform.cropBottom, range: 0...49, unit: "%", format: "%.0f")
+                    ParamSlider("Left",   value: $transform.cropLeft,   range: 0...49, unit: "%", format: "%.0f")
+                    ParamSlider("Right",  value: $transform.cropRight,  range: 0...49, unit: "%", format: "%.0f")
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+}
+
+private struct TransformIconButton: View {
+    let icon:   String
+    let label:  String
+    let active: Bool
+    let help:   String
+    let action: () -> Void
+
+    init(_ icon: String, label: String, active: Bool, help: String, action: @escaping () -> Void) {
+        self.icon = icon; self.label = label; self.active = active
+        self.help = help; self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                    .font(.system(size: 13))
+                Text(label)
+                    .font(.system(size: 8))
+            }
+            .foregroundStyle(active ? Color.accentColor : .primary)
+            .frame(minWidth: 36)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 4)
+            .background(active ? Color.accentColor.opacity(0.12) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+// MARK: - ISO picker
+
+/// Dropdown row that shows the camera's native ISO (from EXIF) and lets the user
+/// dial in a different ISO to apply exposure gain via CIExposureAdjust.
+struct ISOPickerRow: View {
+    @EnvironmentObject var appState: AppState
+    @Binding var iso: Int
+
+    // Common camera ISO stops (full + third stops to cover most cameras)
+    private static let standards: [Int] = [
+        50, 64, 80, 100, 125, 160, 200, 250, 320, 400,
+        500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200,
+        4000, 5000, 6400, 8000, 10000, 12800, 25600, 51200, 102400
+    ]
+
+    private var isoOptions: [(value: Int, label: String)] {
+        var values = ISOPickerRow.standards
+        // Insert native ISO if it falls between standard values
+        if let n = appState.nativeISO, !values.contains(n) {
+            values.append(n)
+            values.sort()
+        }
+        return values.map { v in
+            let native = v == appState.nativeISO
+            return (v, native ? "ISO \(v)  ★" : "ISO \(v)")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("ISO").font(.system(size: 11))
+                Spacer()
+                if let n = appState.nativeISO {
+                    Text("native \(n)")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            HStack(spacing: 6) {
+                // "Native" resets to no ISO override
+                Button("Native") { iso = 0 }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(iso == 0)
+
+                Picker("", selection: $iso) {
+                    ForEach(isoOptions, id: \.value) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+    }
+}
+
+// MARK: - Param slider
+
+struct ParamSlider: View {
+    let label: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var unit:   String = ""
+    var format: String = "%.2f"
+
+    init(_ label: String,
+         value: Binding<Double>,
+         range: ClosedRange<Double>,
+         unit: String = "",
+         format: String = "%.2f") {
+        self.label  = label
+        self._value = value
+        self.range  = range
+        self.unit   = unit
+        self.format = format
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(label).font(.system(size: 11))
+                Spacer()
+                Text(String(format: format, value) + unit)
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 65, alignment: .trailing)
+            }
+            Slider(value: $value, in: range)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+    }
+}

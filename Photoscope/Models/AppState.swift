@@ -56,6 +56,9 @@ final class AppState: ObservableObject {
     /// Adjustment clipboard for copy → paste across photos.
     @Published var adjustmentClipboard: PhotoEditState? = nil
 
+    /// Show batch metadata editor
+    @Published var showBatchMetadataEditor = false
+
     /// Batch export progress (nil when idle) - DEPRECATED: Use backgroundTasks instead
     @Published var batchExportProgress: (current: Int, total: Int)? = nil {
         didSet {
@@ -383,6 +386,47 @@ final class AppState: ObservableObject {
         state.exifMetadata.editableMetadata.location = fullExif.editableMetadata.location
 
         photoEditStates[photo.id] = state
+    }
+
+    /// Apply batch metadata changes to multiple photos
+    func applyBatchMetadata(
+        toPhotosWithIDs photoIDs: [UUID],
+        artist: String?,
+        copyright: String?,
+        keywords: [String],
+        mergeKeywords: Bool,
+        location: (latitude: Double, longitude: Double)?
+    ) {
+        for photoId in photoIDs {
+            var state = photoEditStates[photoId] ?? PhotoEditState()
+            var metadata = state.exifMetadata
+
+            if let artist = artist, !artist.isEmpty {
+                metadata.editableMetadata.artist = artist
+            }
+
+            if let copyright = copyright, !copyright.isEmpty {
+                metadata.editableMetadata.copyright = copyright
+            }
+
+            if !keywords.isEmpty {
+                if mergeKeywords {
+                    let merged = Set(metadata.editableMetadata.keywords).union(Set(keywords))
+                    metadata.editableMetadata.keywords = Array(merged).sorted()
+                } else {
+                    metadata.editableMetadata.keywords = keywords
+                }
+            }
+
+            if let (lat, lng) = location {
+                metadata.editableMetadata.location.latitude = lat
+                metadata.editableMetadata.location.longitude = lng
+            }
+
+            state.exifMetadata = metadata
+            photoEditStates[photoId] = state
+            recordUserInteraction()
+        }
     }
 
     // MARK: - Layer management

@@ -9,28 +9,73 @@ struct MetadataEditorView: View {
     @EnvironmentObject var appState: AppState
     @State private var isDetecting = false
     @State private var detectionError: String?
+    @State private var showSaveTemplateDialog = false
+    @State private var templateName = ""
+    @State private var templates = MetadataTemplateManager.shared.sortedByUsage
 
     var body: some View {
         VStack(spacing: 0) {
             // ── Header ───────────────────────────────────────────────────────
-            HStack(spacing: 6) {
-                Text("Metadata")
-                    .font(.system(size: 11, weight: .semibold))
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Text("Metadata")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        Task { await runDetection() }
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(isDetecting ? .blue : .secondary)
+                    .disabled(isDetecting || appState.selectedPhoto == nil)
+                    .help("Detect people and places in this photo")
+
+                    Button {
+                        showSaveTemplateDialog = true
+                        templateName = ""
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    Task { await runDetection() }
-                } label: {
-                    Image(systemName: "sparkles")
+                    .help("Save current metadata as template")
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundStyle(isDetecting ? .blue : .secondary)
-                .disabled(isDetecting || appState.selectedPhoto == nil)
-                .help("Detect people and places in this photo")
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                // Template picker if templates exist
+                if !templates.isEmpty {
+                    Divider()
+                    HStack(spacing: 8) {
+                        Text("Templates:")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Menu {
+                            ForEach(templates) { template in
+                                Button(template.name) {
+                                    applyTemplate(template)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "rectangle.stack")
+                                Text("Load")
+                            }
+                            .font(.system(size: 10))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
             .background(Color(nsColor: .controlBackgroundColor))
             .border(Color(nsColor: .separatorColor), width: 1)
 
@@ -162,7 +207,14 @@ struct MetadataEditorView: View {
                        !appState.metadataBinding.wrappedValue.detectedPlaces.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             if !appState.metadataBinding.wrappedValue.detectedPeople.isEmpty {
-                                DetectedPeopleSection(faces: appState.metadataBinding.wrappedValue.detectedPeople)
+                                DetectedPeopleSection(faces: Binding(
+                                    get: { appState.metadataBinding.wrappedValue.detectedPeople },
+                                    set: { newValue in
+                                        var metadata = appState.metadataBinding.wrappedValue
+                                        metadata.detectedPeople = newValue
+                                        appState.metadataBinding.wrappedValue = metadata
+                                    }
+                                ))
                             }
 
                             if !appState.metadataBinding.wrappedValue.detectedPlaces.isEmpty {
@@ -187,7 +239,42 @@ struct MetadataEditorView: View {
                 }
                 .padding(12)
             }
+            .sheet(isPresented: $showSaveTemplateDialog) {
+                SaveTemplateDialog(
+                    templateName: $templateName,
+                    onSave: { name in
+                        saveCurrentAsTemplate(name: name)
+                        showSaveTemplateDialog = false
+                    },
+                    onCancel: {
+                        showSaveTemplateDialog = false
+                    }
+                )
+                .presentationDetents([.fraction(0.3)])
+            }
         }
+    }
+
+    // MARK: - Template Management
+
+    private func saveCurrentAsTemplate(name: String) {
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let metadata = appState.metadataBinding.wrappedValue
+        let template = MetadataTemplate(
+            name: name.trimmingCharacters(in: .whitespaces),
+            description: "",
+            templateData: metadata.editableMetadata
+        )
+        MetadataTemplateManager.shared.saveTemplate(template)
+        templates = MetadataTemplateManager.shared.sortedByUsage
+    }
+
+    private func applyTemplate(_ template: MetadataTemplate) {
+        var metadata = appState.metadataBinding.wrappedValue
+        template.apply(to: &metadata, mergeKeywords: true)
+        appState.metadataBinding.wrappedValue = metadata
+        MetadataTemplateManager.shared.markUsed(template.id)
+        templates = MetadataTemplateManager.shared.sortedByUsage
     }
 
     // MARK: - Detection
@@ -452,7 +539,7 @@ struct LocationEditorView: View {
 // MARK: - Detected People Section
 
 struct DetectedPeopleSection: View {
-    let faces: [DetectedFace]
+    @Binding var faces: [DetectedFace]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -461,15 +548,23 @@ struct DetectedPeopleSection: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(faces) { face in
+                ForEach($faces) { $face in
                     HStack(spacing: 8) {
                         Image(systemName: "person.crop.square")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(face.userLabel.isEmpty ? "Person" : face.userLabel)
+                        VStack(alignment: .leading, spacing: 4) {
+                            // Editable name label
+                            TextField("Person name", text: $face.userLabel)
+                                .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 10))
+                                .placeholder(when: face.userLabel.isEmpty) {
+                                    Text("Unlabeled person")
+                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 10))
+                                }
+
                             Text(String(format: "%.0f%% confidence", face.confidence * 100))
                                 .font(.system(size: 9))
                                 .foregroundStyle(.secondary)
@@ -477,11 +572,22 @@ struct DetectedPeopleSection: View {
                         Spacer()
                     }
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 6)
                     .background(Color(nsColor: .controlBackgroundColor))
                     .cornerRadius(4)
                 }
             }
+        }
+    }
+}
+
+// MARK: - Placeholder modifier for TextFields
+
+extension View {
+    func placeholder<Content: View>(when shouldShow: Bool, alignment: Alignment = .leading, @ViewBuilder placeholder: () -> Content) -> some View {
+        ZStack(alignment: alignment) {
+            placeholder().opacity(shouldShow ? 1 : 0)
+            self
         }
     }
 }
@@ -534,6 +640,39 @@ struct FlowLayoutWrapper<Content: View>: View {
         VStack(alignment: .leading, spacing: spacing) {
             content()
         }
+    }
+}
+
+// MARK: - Save Template Dialog
+
+struct SaveTemplateDialog: View {
+    @Binding var templateName: String
+    let onSave: (String) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Save as Template")
+                .font(.system(size: 14, weight: .semibold))
+
+            TextField("Template name", text: $templateName)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    onCancel()
+                }
+                .buttonStyle(.bordered)
+
+                Button("Save") {
+                    onSave(templateName)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(templateName.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(16)
     }
 }
 
