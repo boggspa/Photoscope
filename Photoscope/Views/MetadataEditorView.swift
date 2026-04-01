@@ -1,0 +1,543 @@
+//
+//  MetadataEditorView.swift
+//  Photoscope
+//
+
+import SwiftUI
+
+struct MetadataEditorView: View {
+    @EnvironmentObject var appState: AppState
+    @State private var isDetecting = false
+    @State private var detectionError: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // ── Header ───────────────────────────────────────────────────────
+            HStack(spacing: 6) {
+                Text("Metadata")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    Task { await runDetection() }
+                } label: {
+                    Image(systemName: "sparkles")
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(isDetecting ? .blue : .secondary)
+                .disabled(isDetecting || appState.selectedPhoto == nil)
+                .help("Detect people and places in this photo")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .border(Color(nsColor: .separatorColor), width: 1)
+
+            // ── Content ──────────────────────────────────────────────────────
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    // Camera Capture Info (read-only)
+                    CameraInfoSection(metadata: appState.metadataBinding.wrappedValue.cameraInfo)
+
+                    Divider()
+
+                    // Editable Fields
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Metadata")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+
+                        // Title
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Title")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            TextField("Untitled", text: Binding(
+                                get: { appState.metadataBinding.wrappedValue.editableMetadata.title },
+                                set: { newValue in
+                                    var metadata = appState.metadataBinding.wrappedValue
+                                    metadata.editableMetadata.title = newValue
+                                    appState.metadataBinding.wrappedValue = metadata
+                                }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                        }
+
+                        // Description
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Description")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            TextEditor(text: Binding(
+                                get: { appState.metadataBinding.wrappedValue.editableMetadata.description },
+                                set: { newValue in
+                                    var metadata = appState.metadataBinding.wrappedValue
+                                    metadata.editableMetadata.description = newValue
+                                    appState.metadataBinding.wrappedValue = metadata
+                                }
+                            ))
+                            .frame(minHeight: 60)
+                            .font(.system(size: 11))
+                            .border(Color(nsColor: .separatorColor), width: 1)
+                        }
+
+                        // Artist
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Artist/Photographer")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            TextField("", text: Binding(
+                                get: { appState.metadataBinding.wrappedValue.editableMetadata.artist },
+                                set: { newValue in
+                                    var metadata = appState.metadataBinding.wrappedValue
+                                    metadata.editableMetadata.artist = newValue
+                                    appState.metadataBinding.wrappedValue = metadata
+                                }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                        }
+
+                        // Copyright
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Copyright")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            TextField("", text: Binding(
+                                get: { appState.metadataBinding.wrappedValue.editableMetadata.copyright },
+                                set: { newValue in
+                                    var metadata = appState.metadataBinding.wrappedValue
+                                    metadata.editableMetadata.copyright = newValue
+                                    appState.metadataBinding.wrappedValue = metadata
+                                }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .onAppear {
+                        appState.loadMetadataForCurrentPhoto()
+                    }
+
+                    Divider()
+
+                    // Keywords
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Keywords")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+
+                        KeywordTagView(keywords: Binding(
+                            get: { appState.metadataBinding.wrappedValue.editableMetadata.keywords },
+                            set: { newValue in
+                                var metadata = appState.metadataBinding.wrappedValue
+                                metadata.editableMetadata.keywords = newValue
+                                appState.metadataBinding.wrappedValue = metadata
+                            }
+                        ))
+                    }
+                    .padding(.horizontal, 4)
+
+                    Divider()
+
+                    // Location
+                    LocationEditorView(location: Binding(
+                        get: { appState.metadataBinding.wrappedValue.editableMetadata.location },
+                        set: { newValue in
+                            var metadata = appState.metadataBinding.wrappedValue
+                            metadata.editableMetadata.location = newValue
+                            appState.metadataBinding.wrappedValue = metadata
+                        }
+                    ))
+
+                    Divider()
+
+                    // Detection Results
+                    if !appState.metadataBinding.wrappedValue.detectedPeople.isEmpty ||
+                       !appState.metadataBinding.wrappedValue.detectedPlaces.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if !appState.metadataBinding.wrappedValue.detectedPeople.isEmpty {
+                                DetectedPeopleSection(faces: appState.metadataBinding.wrappedValue.detectedPeople)
+                            }
+
+                            if !appState.metadataBinding.wrappedValue.detectedPlaces.isEmpty {
+                                DetectedPlacesSection(places: appState.metadataBinding.wrappedValue.detectedPlaces)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                    }
+
+                    if let error = detectionError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle")
+                                .foregroundStyle(.red)
+                            Text(error)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.red)
+                        }
+                        .padding(.horizontal, 4)
+                    }
+
+                    Spacer()
+                }
+                .padding(12)
+            }
+        }
+    }
+
+    // MARK: - Detection
+
+    private func runDetection() async {
+        guard let photo = appState.selectedPhoto,
+              let cgImage = photo.loadFullResolution() else {
+            detectionError = "Could not load image"
+            return
+        }
+
+        isDetecting = true
+        detectionError = nil
+
+        do {
+            let (people, places) = try await MetadataDetector.shared.detectMetadata(in: cgImage)
+
+            await MainActor.run {
+                var metadata = appState.metadataBinding.wrappedValue
+                metadata.detectedPeople = people
+                metadata.detectedPlaces = places
+                metadata.mlDetectionEnabled = true
+                appState.metadataBinding.wrappedValue = metadata
+                isDetecting = false
+            }
+        } catch {
+            await MainActor.run {
+                detectionError = error.localizedDescription
+                isDetecting = false
+            }
+        }
+    }
+}
+
+// MARK: - Camera Info Section
+
+struct CameraInfoSection: View {
+    let metadata: CameraInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Camera Info")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                if let make = metadata.make, !make.isEmpty {
+                    HStack(spacing: 12) {
+                        Text("Camera")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text(make)
+                            .font(.system(size: 10))
+                            .lineLimit(1)
+                    }
+                }
+
+                if let model = metadata.model, !model.isEmpty {
+                    HStack(spacing: 12) {
+                        Text("Model")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text(model)
+                            .font(.system(size: 10))
+                            .lineLimit(1)
+                    }
+                }
+
+                if let lens = metadata.lensModel, !lens.isEmpty {
+                    HStack(spacing: 12) {
+                        Text("Lens")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text(lens)
+                            .font(.system(size: 10))
+                            .lineLimit(1)
+                    }
+                }
+
+                if let focal = metadata.focalLength {
+                    HStack(spacing: 12) {
+                        Text("Focal Length")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text(String(format: "%.1f mm", focal))
+                            .font(.system(size: 10))
+                    }
+                }
+
+                if let aperture = metadata.aperture {
+                    HStack(spacing: 12) {
+                        Text("Aperture")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text(String(format: "ƒ/%.1f", aperture))
+                            .font(.system(size: 10))
+                    }
+                }
+
+                if let shutter = metadata.shutterSpeed {
+                    HStack(spacing: 12) {
+                        Text("Shutter Speed")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text(shutter)
+                            .font(.system(size: 10))
+                    }
+                }
+
+                if let iso = metadata.iso {
+                    HStack(spacing: 12) {
+                        Text("ISO")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text("\(iso)")
+                            .font(.system(size: 10))
+                    }
+                }
+
+                if let date = metadata.dateTimeOriginal {
+                    HStack(spacing: 12) {
+                        Text("Date Taken")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text(date.formatted(date: .abbreviated, time: .standard))
+                            .font(.system(size: 10))
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .cornerRadius(4)
+        }
+    }
+}
+
+// MARK: - Keyword Tag View
+
+struct KeywordTagView: View {
+    @Binding var keywords: [String]
+    @State private var newKeyword = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Existing tags (wrapping layout)
+            if !keywords.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(keywords, id: \.self) { keyword in
+                        HStack(spacing: 4) {
+                            Text(keyword)
+                                .font(.system(size: 10))
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                keywords.removeAll { $0 == keyword }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.blue.opacity(0.2))
+                        .cornerRadius(4)
+                    }
+                }
+            }
+
+            // Add new keyword
+            HStack(spacing: 6) {
+                TextField("Add keyword...", text: $newKeyword)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 10))
+
+                Button {
+                    if !newKeyword.trimmingCharacters(in: .whitespaces).isEmpty {
+                        keywords.append(newKeyword)
+                        newKeyword = ""
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.blue)
+                .disabled(newKeyword.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+}
+
+// MARK: - Location Editor
+
+struct LocationEditorView: View {
+    @Binding var location: GPSLocation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Location")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("Latitude")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 60, alignment: .leading)
+
+                    TextField("", value: Binding(
+                        get: { location.latitude ?? 0 },
+                        set: { location.latitude = $0 }
+                    ), format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 10))
+                }
+
+                HStack(spacing: 8) {
+                    Text("Longitude")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 60, alignment: .leading)
+
+                    TextField("", value: Binding(
+                        get: { location.longitude ?? 0 },
+                        set: { location.longitude = $0 }
+                    ), format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 10))
+                }
+
+                HStack(spacing: 8) {
+                    Text("Altitude")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 60, alignment: .leading)
+
+                    TextField("", value: Binding(
+                        get: { location.altitude ?? 0 },
+                        set: { location.altitude = $0 }
+                    ), format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 10))
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+}
+
+// MARK: - Detected People Section
+
+struct DetectedPeopleSection: View {
+    let faces: [DetectedFace]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Detected People (\(faces.count))")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(faces) { face in
+                    HStack(spacing: 8) {
+                        Image(systemName: "person.crop.square")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(face.userLabel.isEmpty ? "Person" : face.userLabel)
+                                .font(.system(size: 10))
+                            Text(String(format: "%.0f%% confidence", face.confidence * 100))
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .cornerRadius(4)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Detected Places Section
+
+struct DetectedPlacesSection: View {
+    let places: [DetectedPlace]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Detected Scenes (\(places.count))")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(places) { place in
+                    HStack(spacing: 8) {
+                        Image(systemName: "map")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(place.sceneType)
+                                .font(.system(size: 10))
+                            Text(String(format: "%.0f%% confidence", place.confidence * 100))
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .cornerRadius(4)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Flow Layout for Tags (HStack wrapping)
+
+/// Simple horizontal layout that wraps keywords - uses HStack with Spacer for simplicity
+struct FlowLayoutWrapper<Content: View>: View {
+    let spacing: CGFloat
+    let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            content()
+        }
+    }
+}
+
+#Preview {
+    MetadataEditorView()
+        .environmentObject(AppState())
+}

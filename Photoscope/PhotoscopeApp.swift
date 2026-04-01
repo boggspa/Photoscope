@@ -2,8 +2,6 @@
 //  PhotoscopeApp.swift
 //  Photoscope
 //
-//  Created by Chris Izatt on 24/03/2026.
-//
 
 import SwiftUI
 
@@ -12,6 +10,13 @@ struct PhotoscopeApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+        }
+        .defaultSize(width: 1440, height: 860)
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified(showsTitle: true))
+        .commands {
+            // Suppress File ▸ New (we handle import ourselves)
+            CommandGroup(replacing: .newItem) { }
         }
     }
 }
