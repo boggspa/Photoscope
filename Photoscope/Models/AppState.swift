@@ -53,6 +53,39 @@ final class AppState: ObservableObject {
     /// ISO speed read from the selected photo's EXIF (nil if unavailable).
     @Published var nativeISO: Int? = nil
 
+    /// ISO source: "ISOSpeedRatings", "RecommendedExposureIndex", "MakerNote", etc.
+    /// Useful for transparency about which EXIF field was used for ISO detection.
+    @Published var isoSource: String? = nil
+
+    /// Exposure analysis results (clipping detection, recovery suggestions).
+    /// Set during processing if RAW metadata is available.
+    @Published var exposureAnalysis: ExposureAnalysis? = nil
+
+    /// Exposure fusion analysis (comparing RAW with JPEG sidecar).
+    /// Set during processing if a JPEG sidecar is found.
+    @Published var exposureFusionAnalysis: ExposureFusionAnalysis? = nil
+
+    /// Current recovery preset preference (Conservative, Balanced, Aggressive, Custom).
+    @Published var selectedRecoveryPreset: String = "balanced" {
+        didSet {
+            UserDefaults.standard.set(selectedRecoveryPreset, forKey: "SelectedRecoveryPreset")
+        }
+    }
+
+    /// Public accessor for current RAW metadata (from EXIF data).
+    /// Used by UI views to display and access metadata.
+    var currentRAWMetadata: RAWMetadata {
+        guard let photoID = selectedPhoto?.id else { return RAWMetadata() }
+        return photoEditStates[photoID]?.exifMetadata.rawMetadata ?? RAWMetadata()
+    }
+
+    /// Public accessor for current EXIF metadata.
+    /// Used by UI views to display and access metadata.
+    var currentEXIFMetadata: EXIFMetadata {
+        guard let photoID = selectedPhoto?.id else { return EXIFMetadata() }
+        return photoEditStates[photoID]?.exifMetadata ?? EXIFMetadata()
+    }
+
     /// Adjustment clipboard for copy → paste across photos.
     @Published var adjustmentClipboard: PhotoEditState? = nil
 
@@ -85,8 +118,12 @@ final class AppState: ObservableObject {
 
     // MARK: - Private
 
-    /// The unprocessed source image — used for before/after comparison in the viewport.
-    @Published var sourceImage: CGImage?
+    /// The unprocessed source image (EDR/linear if RAW) — used as input to the pipeline.
+    @Published var sourceImage: CIImage?
+
+    /// Image after transforms only (crop, rotate, flip) but before color/FX adjustments.
+    /// Used for meaningful before/after comparisons: "composition vs final look"
+    @Published var transformedImage: CGImage?
 
     /// Cached preview while full resolution loads
     @Published var previewImage: CGImage?
@@ -114,6 +151,11 @@ final class AppState: ObservableObject {
             cacheSizeLimit = UserDefaults.standard.integer(forKey: "CacheSizeLimit") > 0
                 ? Int64(UserDefaults.standard.integer(forKey: "CacheSizeLimit"))
                 : 1_000_000_000
+        }
+
+        // Load recovery preset preference
+        if let savedPreset = UserDefaults.standard.string(forKey: "SelectedRecoveryPreset") {
+            selectedRecoveryPreset = savedPreset
         }
 
         // Load persisted library index for faster startup
@@ -481,6 +523,9 @@ final class AppState: ObservableObject {
         previewImage   = nil
         processedImage = nil
         nativeISO      = nil
+        isoSource      = nil
+        exposureAnalysis = nil
+        exposureFusionAnalysis = nil
         imageVersion  += 1
         recordUserInteraction()  // Reset idle timer on photo selection
 
@@ -493,6 +538,46 @@ final class AppState: ObservableObject {
         correctionLayers = state.correctionLayers
         selectedLayerID  = state.selectedLayerID
         showMaskOverlay  = false
+
+        // Auto-apply lens correction profile if not already set
+        // Only apply to new edits (first time viewing this photo)
+        if colorAdjustments.lensCorrectionProfile == nil && photoEditStates[photo.id] == nil {
+            // Load camera and lens metadata for profile matching
+            let exifData = photo.loadFullEXIF()
+            let cameraMake = exifData.cameraInfo.make
+            let lensModel = exifData.cameraInfo.lensModel
+            let focalLength = exifData.cameraInfo.focalLength
+
+            // Find matching lens correction profile
+            if let matchingProfile = LensCorrectionManager.shared.findMatchingProfile(
+                cameraMake: cameraMake,
+                lensModel: lensModel,
+                focalLength: focalLength
+            ) {
+                colorAdjustments.lensCorrectionProfile = matchingProfile
+                // Keep applyLensCorrections = true by default
+                colorAdjustments.applyLensCorrections = true
+            }
+        }
+
+        // Auto-apply camera profile if not already set
+        // Only apply to new edits (first time viewing this photo)
+        if colorAdjustments.cameraProfile == nil && photoEditStates[photo.id] == nil {
+            // Load camera metadata for profile matching
+            let exifData = photo.loadFullEXIF()
+            let cameraMake = exifData.cameraInfo.make
+            let cameraModel = exifData.cameraInfo.model
+
+            // Find matching camera color profile
+            if let matchingProfile = CameraProfileManager.shared.findMatchingProfile(
+                cameraMake: cameraMake,
+                cameraModel: cameraModel
+            ) {
+                colorAdjustments.cameraProfile = matchingProfile
+                // Keep applyCameraProfile = true by default
+                colorAdjustments.applyCameraProfile = true
+            }
+        }
 
         isProcessing = true
 
@@ -511,13 +596,14 @@ final class AppState: ObservableObject {
             }
 
             // Step 2: Load full resolution in background
-            let img = photo.loadFullResolution()
-            let iso = photo.readISO()
+            let img = photo.loadFullResolutionCIImage()
+            let isoData = photo.readISOWithSource()
 
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.sourceImage = img
-                self.nativeISO   = iso
+                self.nativeISO   = isoData?.iso
+                self.isoSource   = isoData?.source
                 self.scheduleProcessing()
             }
         }
@@ -529,13 +615,20 @@ final class AppState: ObservableObject {
         let baseAdj   = colorAdjustments
         let layers    = correctionLayers
         let nativeISO = self.nativeISO
+        let selectedPhoto = self.selectedPhoto  // Capture for exposure analysis
+        let rawMetadata = currentEditState().exifMetadata.rawMetadata
+        let isRaw = selectedPhoto?.isRAW ?? false
         isProcessing  = true
 
         processingTask = Task.detached(priority: .userInitiated) { [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
 
-            let baseCI = ImageProcessor.applyToCIImage(baseAdj, source: source, nativeISO: nativeISO)
+            // Generate transform-only image for before/after comparison
+            let transformedImg = ImageProcessor.applyTransformsOnly(baseAdj.transform, to: source)
+
+            // Generate fully-processed image
+            let baseCI = ImageProcessor.applyToCIImage(baseAdj, source: source, nativeISO: nativeISO, rawMetadata: rawMetadata)
 
             let result: CGImage?
             if layers.isEmpty {
@@ -544,9 +637,30 @@ final class AppState: ObservableObject {
                 result = LayerCompositor.composite(source: source, base: baseCI, layers: layers)
             }
 
+            // Compute exposure analysis for RAW files
+            let scopeData = ScopeAnalyzer.analyze(source, rawMetadata: rawMetadata, isRaw: isRaw)
+            let exposure = scopeData.exposure
+
+            // Compute exposure fusion analysis if JPEG sidecar exists
+            var fusion: ExposureFusionAnalysis? = nil
+            if isRaw, let sidecarURL = selectedPhoto?.findExposureSidecar() {
+                let jpegSource = CGImageSourceCreateWithURL(sidecarURL as CFURL, nil)
+                if let jpegSource = jpegSource,
+                   let jpegImage = CGImageSourceCreateImageAtIndex(jpegSource, 0, nil) {
+                    fusion = ExposureFusion.compare(
+                        rawImage: source,
+                        jpegImage: jpegImage,
+                        rawHistogram: scopeData.histogram
+                    )
+                }
+            }
+
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
+                self.transformedImage = transformedImg
                 self.processedImage = result
+                self.exposureAnalysis = exposure
+                self.exposureFusionAnalysis = fusion
                 self.imageVersion  += 1
                 self.isProcessing   = false
             }
@@ -693,9 +807,10 @@ final class AppState: ObservableObject {
                                 ?? PhotoEditState()
 
                     if let source = photo.loadImage() {
-                        let iso    = photo.readISO()
+                        let iso        = photo.readISO()
+                        let rawMetadata = photo.loadRAWMetadata()
                         let baseCI = ImageProcessor.applyToCIImage(
-                            state.colorAdjustments, source: source, nativeISO: iso)
+                            state.colorAdjustments, source: source, nativeISO: iso, rawMetadata: rawMetadata)
 
                         let result: CGImage?
                         if state.correctionLayers.isEmpty {

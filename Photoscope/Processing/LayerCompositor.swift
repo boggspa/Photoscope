@@ -14,7 +14,7 @@ enum LayerCompositor {
 
     /// Composite all visible correction layers on top of `base` and return a rendered CGImage.
     static func composite(
-        source:  CGImage,
+        source:  CIImage,
         base:    CIImage,
         layers:  [CorrectionLayer]
     ) -> CGImage? {

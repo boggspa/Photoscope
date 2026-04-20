@@ -18,6 +18,25 @@ struct CameraInfo: Codable, Equatable {
     var flash: String?                 // e.g., "Off", "On", "Auto"
     var dateTimeOriginal: Date?        // When photo was taken
     var exposureBias: Double?          // EV value
+
+    // MARK: - Extended Lens Information
+    var lensMake: String?              // e.g., "Canon", "Sigma", "Tamron"
+    var lensSerialNumber: String?      // Lens-specific identifier (rare in EXIF)
+    var maxAperture: Double?           // Widest aperture (f-number), e.g., 1.4, 2.8
+    var minAperture: Double?           // Smallest aperture (f-number), e.g., 22, 32
+    var focalLengthMin: Double?        // Minimum focal length (for zoom lenses), in mm
+    var focalLengthMax: Double?        // Maximum focal length (for zoom lenses), in mm
+    var lensModel35mm: String?         // 35mm equivalent lens name for display
+    var lensInfo: String?              // Parsed full lens description
+
+    // MARK: - Computed Properties
+
+    /// Check if any lens information is available
+    var hasLensInfo: Bool {
+        return lensModel != nil || lensMake != nil || maxAperture != nil ||
+               minAperture != nil || focalLengthMin != nil || focalLengthMax != nil ||
+               lensModel35mm != nil || lensInfo != nil
+    }
 }
 
 /// GPS location information
@@ -75,6 +94,9 @@ struct DetectedPlace: Codable, Equatable, Identifiable {
 struct EXIFMetadata: Codable, Equatable {
     // Captured from image file (read-only)
     var cameraInfo: CameraInfo = CameraInfo()
+
+    // RAW-specific metadata (DNG tags, color matrices, etc.) - read-only
+    var rawMetadata: RAWMetadata = RAWMetadata()
 
     // User-editable fields
     var editableMetadata: EditableMetadata = EditableMetadata()

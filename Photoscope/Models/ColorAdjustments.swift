@@ -19,6 +19,21 @@ struct ColorAdjustments: Equatable, Codable {
     var saturation:     Double = 1.0     //  0.0 … 2.0
     var vignette:       Double = 0.0     //  0.0 … 2.0
     var noiseReduction: Double = 0.0     //  0.0 … 1.0
+
+    // RAW Recovery (for intelligent highlight/shadow recovery)
+    var highlightRecovery: Double = 0.0  //  0.0 … 1.0  (strength for RAW highlight recovery)
+    var shadowLift:        Double = 0.0  //  0.0 … 1.0  (strength for RAW shadow lift)
+
+    // Lens Corrections (distortion, CA, vignetting)
+    var applyLensCorrections: Bool = true    // Enable/disable all lens corrections
+    var lensCorrectionProfile: LensProfile? = nil  // Active lens correction profile
+    var lensCorrectionStrength: Double = 1.0  //  0.0 … 1.0  (multiplier for all corrections)
+
+    // Camera Profile (color matrix)
+    var applyCameraProfile: Bool = true      // Enable/disable camera color profile
+    var cameraProfile: CameraProfile? = nil  // Active camera profile
+    var cameraProfileStrength: Double = 1.0  //  0.0 … 1.0  (blend camera profile toward neutral)
+
     var hueVsHue:       HueVsHue        = HueVsHue()
     var curves:         CurveAdjustments = CurveAdjustments()
     var fx:             FXSettings      = FXSettings()
@@ -116,9 +131,16 @@ struct FXSettings: Equatable, Codable {
     var grainSize:           Double = 1.0    //  0.5 … 3
     var chromaticAberration: Double = 0      //  0 … 15 px
 
+    // Film Emulation Controls
+    var filmFade:            Double = 0      // -1 … 1 (lifts blacks for dreamy look)
+    var filmContrast:        Double = 0      // -1 … 1 (crushed blacks vs lifted shadows)
+    var filmWarmth:          Double = 0      // -1 … 1 (cool to warm color shift)
+    var filmSaturation:      Double = 0      // -1 … 1 (desaturate to oversaturate)
+
     var isIdentity: Bool {
         blurRadius == 0 && sharpenAmount == 0 &&
         bloomIntensity == 0 && grainAmount == 0 &&
-        chromaticAberration == 0
+        chromaticAberration == 0 && filmFade == 0 &&
+        filmContrast == 0 && filmWarmth == 0 && filmSaturation == 0
     }
 }

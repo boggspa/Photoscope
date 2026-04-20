@@ -45,8 +45,8 @@ struct ImageViewportView: View {
                             .onTapGesture(count: 2) { resetView() }
                             .opacity(showLoadingIndicator ? 0.4 : 1.0)
 
-                        // ── Before (source) image — left half of split ────────
-                        if showSplit, let src = appState.sourceImage {
+                        // ── Before (transforms only) image — left half of split ────────
+                        if showSplit, let src = appState.transformedImage ?? appState.previewImage {
                             Image(nsImage: NSImage(cgImage: src, size: .zero))
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)

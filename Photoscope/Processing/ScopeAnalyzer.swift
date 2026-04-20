@@ -6,6 +6,7 @@
 //  The image is first scaled to ≤ 600px on the long axis for speed.
 
 import CoreGraphics
+import CoreImage
 import Foundation
 
 // MARK: - Data types
@@ -33,30 +34,49 @@ struct ScopeData {
     var histogram:   HistogramData
     var rgbParade:   RGBParadeData
     var vectorscope: VectorscopeData
+    var exposure:    ExposureAnalysis? = nil  // Optional: set if RAW metadata available
 }
 
 // MARK: - Analyser
 
 enum ScopeAnalyzer {
 
-    static func analyze(_ source: CGImage) -> ScopeData {
+    /// Analyze image and return scope data (histogram, parade, vectorscope).
+    /// Optionally includes exposure analysis if RAW metadata is provided.
+    ///
+    /// - Parameters:
+    ///   - source: Source CIImage to analyze
+    ///   - rawMetadata: Optional RAW metadata for intelligent clipping detection
+    ///   - isRaw: Whether the source is a RAW file
+    ///
+    /// - Returns: ScopeData containing histogram, parade, vectorscope, and optional exposure analysis
+    static func analyze(
+        _ source: CIImage,
+        rawMetadata: RAWMetadata? = nil,
+        isRaw: Bool = false
+    ) -> ScopeData {
         // ── Scale down for speed ──────────────────────────────────────────────
         let maxDim = 600
-        let w = source.width, h = source.height
-        let scale = min(1.0, Double(maxDim) / Double(max(w, h, 1)))
-        let sw = max(1, Int(Double(w) * scale))
-        let sh = max(1, Int(Double(h) * scale))
+        let extent = source.extent
+        let w = extent.width, h = extent.height
+        let scale = min(1.0, CGFloat(maxDim) / max(w, h, 1))
+        let sw = max(1, Int(w * scale))
+        let sh = max(1, Int(h * scale))
 
         // ── Draw into a normalised RGBA8 buffer ──────────────────────────────
+        // We use the shared CIContext from ImageProcessor to render the CIImage
+        // into a byte buffer. This handles color space conversion and scaling.
         var pixels = [UInt8](repeating: 0, count: sw * sh * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &pixels, width: sw, height: sh,
-            bitsPerComponent: 8, bytesPerRow: sw * 4,
-            space: cs,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else { return empty() }
-        ctx.draw(source, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+        
+        ImageProcessor.ciContext.render(
+            source,
+            toBitmap: &pixels,
+            rowBytes: sw * 4,
+            bounds: CGRect(x: 0, y: 0, width: CGFloat(sw), height: CGFloat(sh)),
+            format: .RGBA8,
+            colorSpace: cs
+        )
 
         // ── Prepare accumulators ─────────────────────────────────────────────
         var hist = HistogramData()
@@ -123,14 +143,23 @@ enum ScopeAnalyzer {
             parade.blue.append(.init(min: bMn[i], max: bMx[i], avg: bSm[i] / n))
         }
 
+        // Optionally compute exposure analysis if RAW metadata provided
+        let exposure = rawMetadata != nil ?
+            ExposureAnalyzer.analyze(histogram: hist, rawMetadata: rawMetadata, isRaw: isRaw) : nil
+
         return ScopeData(
             histogram:   hist,
             rgbParade:   parade,
-            vectorscope: VectorscopeData(points: vecPoints)
+            vectorscope: VectorscopeData(points: vecPoints),
+            exposure:    exposure
         )
     }
 
     private static func empty() -> ScopeData {
-        ScopeData(histogram: HistogramData(), rgbParade: RGBParadeData(), vectorscope: VectorscopeData())
+        ScopeData(
+            histogram: HistogramData(),
+            rgbParade: RGBParadeData(),
+            vectorscope: VectorscopeData()
+        )
     }
 }
