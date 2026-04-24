@@ -88,13 +88,14 @@ enum ImageProcessor {
             // Check if recovery is needed (RAW highlight/shadow recovery)
             let hasRecovery = adj.highlightRecovery > 0.001 || adj.shadowLift > 0.001
 
-            if hasRecovery && rawMetadata != nil {
-                // Use intelligent sensor-aware recovery curves
+            if hasRecovery, let rawMetadata = rawMetadata {
+                // Use sensor-aware recovery when metadata exists; otherwise use conservative RAW defaults.
+                let metadataForCurve = rawMetadata.isValid ? rawMetadata : nil
                 let recoveryPoints = ToneRecovery.generateCombinedRecoveryCurve(
                     highlightRecoveryStrength: Float(adj.highlightRecovery),
                     shadowLiftStrength: Float(adj.shadowLift),
-                    whiteLevel: rawMetadata?.whiteLevel,
-                    blackLevel: rawMetadata?.blackLevel
+                    whiteLevel: metadataForCurve?.whiteLevel,
+                    blackLevel: metadataForCurve?.blackLevel
                 )
 
                 // Apply recovery curve points (up to 5 points for CIToneCurve)
@@ -152,21 +153,15 @@ enum ImageProcessor {
             }
         }
 
-        // ── 6. Noise Reduction (ISO-aware) ──────────────────────────────────
-        if adj.noiseReduction > 0.001 {
-            if let f = CIFilter(name: "CINoiseReduction") {
-                f.setValue(img, forKey: kCIInputImageKey)
-
-                // Calculate ISO-aware noise reduction level
-                // Higher ISO → more visible noise → stronger denoise required
-                let baseNoiseLevel = Float(adj.noiseReduction * 0.05)
-                let isoNoiseMultiplier = calculateISONoiseMultiplier(adj.iso, nativeISO: nativeISO)
-                let finalNoiseLevel = baseNoiseLevel * isoNoiseMultiplier
-
-                f.setValue(finalNoiseLevel,  forKey: "inputNoiseLevel")
-                f.setValue(Float(0.4),      forKey: "inputSharpness")
-                if let o = f.outputImage { img = o }
-            }
+        // ── 6. Noise Reduction (ISO-aware luma/chroma split) ────────────────
+        if adj.noiseReduction > 0.001 || adj.chromaNoiseReduction > 0.001 {
+            img = applyNoiseReduction(
+                to: img,
+                luma: Float(adj.noiseReduction),
+                chroma: Float(adj.chromaNoiseReduction),
+                iso: adj.iso,
+                nativeISO: nativeISO
+            )
         }
 
         // ── 7. RGBW Curves ──────────────────────────────────────────────
@@ -195,10 +190,149 @@ enum ImageProcessor {
             }
         }
 
-        // ── 9. FX ───────────────────────────────────────────────────────────
+        // ── 9. Split Tone ───────────────────────────────────────────────────
+        if !adj.splitTone.isIdentity {
+            let cubeData = buildSplitToneCube(adj.splitTone)
+            if let f = CIFilter(name: "CIColorCubeWithColorSpace"),
+               let cs = CGColorSpace(name: CGColorSpace.sRGB) {
+                f.setValue(img,      forKey: kCIInputImageKey)
+                f.setValue(32,       forKey: "inputCubeDimension")
+                f.setValue(cubeData, forKey: "inputCubeData")
+                f.setValue(cs,       forKey: "inputColorSpace")
+                if let o = f.outputImage { img = o }
+            }
+        }
+
+        // ── 10. FX ──────────────────────────────────────────────────────────
         if !adj.fx.isIdentity { img = applyFX(adj.fx, to: img) }
 
         return img
+    }
+
+    private static func applyNoiseReduction(to img: CIImage,
+                                            luma: Float,
+                                            chroma: Float,
+                                            iso: Int,
+                                            nativeISO: Int?) -> CIImage {
+        var result = img
+        let isoNoiseMultiplier = calculateISONoiseMultiplier(iso, nativeISO: nativeISO)
+
+        if chroma > 0.001 {
+            let chromaLevel = chroma * 0.075 * isoNoiseMultiplier
+            let denoised = applyCoreImageNoiseReduction(to: result, noiseLevel: chromaLevel, sharpness: 0.08)
+            let colorOnly = CIFilter(name: "CIColorBlendMode", parameters: [
+                kCIInputImageKey: denoised,
+                kCIInputBackgroundImageKey: result
+            ])?.outputImage?.cropped(to: result.extent) ?? denoised.cropped(to: result.extent)
+            result = blendImages(from: result, to: colorOnly, amount: chroma)
+        }
+
+        if luma > 0.001 {
+            let lumaLevel = luma * 0.05 * isoNoiseMultiplier
+            let detailSharpness = max(0.12, 0.52 - luma * 0.32)
+            result = applyCoreImageNoiseReduction(to: result, noiseLevel: lumaLevel, sharpness: detailSharpness)
+        }
+
+        return result.cropped(to: img.extent)
+    }
+
+    private static func applyCoreImageNoiseReduction(to img: CIImage,
+                                                     noiseLevel: Float,
+                                                     sharpness: Float) -> CIImage {
+        guard let f = CIFilter(name: "CINoiseReduction") else { return img }
+        f.setValue(img, forKey: kCIInputImageKey)
+        f.setValue(noiseLevel, forKey: "inputNoiseLevel")
+        f.setValue(sharpness, forKey: "inputSharpness")
+        return f.outputImage?.cropped(to: img.extent) ?? img
+    }
+
+    private static func blendImages(from original: CIImage, to adjusted: CIImage, amount: Float) -> CIImage {
+        let a = CGFloat(max(0, min(1, amount)))
+        guard a > 0.001 else { return original }
+        guard a < 0.999 else { return adjusted.cropped(to: original.extent) }
+
+        let mask = CIImage(color: CIColor(red: a, green: a, blue: a, alpha: 1))
+            .cropped(to: original.extent)
+
+        return CIFilter(name: "CIBlendWithMask", parameters: [
+            kCIInputImageKey: adjusted,
+            kCIInputBackgroundImageKey: original,
+            kCIInputMaskImageKey: mask
+        ])?.outputImage?.cropped(to: original.extent) ?? adjusted.cropped(to: original.extent)
+    }
+
+    private static func buildSplitToneCube(_ splitTone: SplitToneSettings) -> Data {
+        let n = 32
+        let step = 1.0 / Float(n - 1)
+        var floats = [Float](repeating: 0, count: n * n * n * 4)
+
+        func clamp(_ v: Float) -> Float { max(0, min(1, v)) }
+
+        func hue(_ degrees: Double) -> Float {
+            let wrapped = degrees.truncatingRemainder(dividingBy: 360)
+            return Float(wrapped < 0 ? wrapped + 360 : wrapped)
+        }
+
+        func smoothStep(edge0: Float, edge1: Float, x: Float) -> Float {
+            let t = clamp((x - edge0) / (edge1 - edge0))
+            return t * t * (3 - 2 * t)
+        }
+
+        let shadowHue = hue(splitTone.shadows.hue)
+        let shadowSat = Float(max(0, min(1, splitTone.shadows.saturation)))
+        let shadowLuma = Float(max(-1, min(1, splitTone.shadows.luma)))
+        let highlightHue = hue(splitTone.highlights.hue)
+        let highlightSat = Float(max(0, min(1, splitTone.highlights.saturation)))
+        let highlightLuma = Float(max(-1, min(1, splitTone.highlights.luma)))
+        let (sr, sg, sb) = hsvToRGB(shadowHue, 1, 1)
+        let (hr, hg, hb) = hsvToRGB(highlightHue, 1, 1)
+        let shadowTintLuma = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb
+        let highlightTintLuma = 0.2126 * hr + 0.7152 * hg + 0.0722 * hb
+
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let rf = Float(r) * step
+                    let gf = Float(g) * step
+                    let bf = Float(b) * step
+                    let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
+                    let shadowWeight = smoothStep(edge0: 0.62, edge1: 0.05, x: luma)
+                    let highlightWeight = smoothStep(edge0: 0.38, edge1: 0.95, x: luma)
+                    let shadowColor = shadowSat * shadowWeight * 0.34
+                    let highlightColor = highlightSat * highlightWeight * 0.34
+                    let shadowLift = shadowLuma * shadowWeight * 0.18
+                    let highlightLift = highlightLuma * highlightWeight * 0.18
+
+                    var nr = rf
+                        + (sr - shadowTintLuma) * shadowColor
+                        + (hr - highlightTintLuma) * highlightColor
+                        + shadowLift
+                        + highlightLift
+                    var ng = gf
+                        + (sg - shadowTintLuma) * shadowColor
+                        + (hg - highlightTintLuma) * highlightColor
+                        + shadowLift
+                        + highlightLift
+                    var nb = bf
+                        + (sb - shadowTintLuma) * shadowColor
+                        + (hb - highlightTintLuma) * highlightColor
+                        + shadowLift
+                        + highlightLift
+
+                    nr = clamp(nr)
+                    ng = clamp(ng)
+                    nb = clamp(nb)
+
+                    let idx = (b * n * n + g * n + r) * 4
+                    floats[idx] = nr
+                    floats[idx + 1] = ng
+                    floats[idx + 2] = nb
+                    floats[idx + 3] = 1
+                }
+            }
+        }
+
+        return floats.withUnsafeBytes { Data($0) }
     }
 
     // MARK: - Transform pipeline
@@ -486,21 +620,29 @@ enum ImageProcessor {
 
         // FILM EMULATION CONTROLS (applied before grain)
 
+        if fx.filmColorProfile != .neutral && fx.profileIntensity > 0.001 {
+            img = applyFilmColorProfile(fx.filmColorProfile, intensity: Float(fx.profileIntensity), to: img)
+        }
+
+        if fx.filmTonePreset != .neutral {
+            img = applyFilmTonePreset(fx.filmTonePreset, to: img)
+        }
+
         // Film Fade - lifts blacks for dreamy look
         if abs(fx.filmFade) > 0.001 {
-            if let f = CIFilter(name: "CIBrightnessAndContrast") {
+            if let f = CIFilter(name: "CIColorControls") {
                 f.setValue(img,                       forKey: kCIInputImageKey)
-                f.setValue(Float(fx.filmFade) * 0.4,  forKey: kCIInputBrightnessKey)
-                f.setValue(Float(-fx.filmFade) * 0.15, forKey: kCIInputContrastKey)
+                f.setValue(Float(fx.filmFade) * 0.18, forKey: "inputBrightness")
+                f.setValue(max(0.0, 1.0 - Float(fx.filmFade) * 0.18), forKey: "inputContrast")
                 if let o = f.outputImage { img = o }
             }
         }
 
         // Film Contrast - crushed blacks (positive) or lifted shadows (negative)
         if abs(fx.filmContrast) > 0.001 {
-            if let f = CIFilter(name: "CIBrightnessAndContrast") {
+            if let f = CIFilter(name: "CIColorControls") {
                 f.setValue(img,                       forKey: kCIInputImageKey)
-                f.setValue(Float(fx.filmContrast) * 0.5, forKey: kCIInputContrastKey)
+                f.setValue(max(0.0, 1.0 + Float(fx.filmContrast) * 0.55), forKey: "inputContrast")
                 if let o = f.outputImage { img = o }
             }
         }
@@ -528,18 +670,45 @@ enum ImageProcessor {
             }
         }
 
+        // Film Tint - green to magenta bias.
+        if abs(fx.filmTint) > 0.001 {
+            img = applyFilmTint(to: img, amount: Float(fx.filmTint))
+        }
+
         // Film Saturation - overall color intensity
         if abs(fx.filmSaturation) > 0.001 {
-            if let f = CIFilter(name: "CISaturation") {
+            if let f = CIFilter(name: "CIColorControls") {
                 f.setValue(img,                       forKey: kCIInputImageKey)
-                f.setValue(1.0 + Float(fx.filmSaturation) * 0.5, forKey: "inputAmount")
+                f.setValue(max(0.0, 1.0 + Float(fx.filmSaturation) * 0.65), forKey: "inputSaturation")
                 if let o = f.outputImage { img = o }
             }
         }
 
+        if abs(fx.splitToneShadows) > 0.001 || abs(fx.splitToneHighlights) > 0.001 {
+            img = applySplitTone(
+                to: img,
+                shadows: Float(fx.splitToneShadows),
+                highlights: Float(fx.splitToneHighlights)
+            )
+        }
+
+        if fx.filmHalation > 0.001 {
+            img = applyHalation(
+                to: img,
+                amount: Float(fx.filmHalation),
+                radius: Float(fx.filmHalationRadius),
+                warmth: Float(fx.filmHalationWarmth)
+            )
+        }
+
         // Film grain
         if fx.grainAmount > 0.001 {
-            img = applyGrain(to: img, amount: Float(fx.grainAmount), size: Float(fx.grainSize))
+            img = applyGrain(
+                to: img,
+                amount: Float(fx.grainAmount),
+                size: Float(fx.grainSize),
+                chroma: Float(fx.grainChroma)
+            )
         }
 
         // Chromatic aberration
@@ -550,7 +719,153 @@ enum ImageProcessor {
         return img
     }
 
-    private static func applyGrain(to img: CIImage, amount: Float, size: Float) -> CIImage {
+    private static func applyFilmColorProfile(_ profile: FilmColorProfile, intensity: Float, to img: CIImage) -> CIImage {
+        let i = CGFloat(max(0, min(1, intensity)))
+        let values: (r: CGFloat, g: CGFloat, b: CGFloat, biasR: CGFloat, biasG: CGFloat, biasB: CGFloat) = {
+            switch profile {
+            case .neutral:
+                return (1, 1, 1, 0, 0, 0)
+            case .kodakPortra:
+                return (1.04, 0.99, 0.96, 0.010, 0.000, 0.006)
+            case .fujiVelvia:
+                return (1.02, 1.06, 1.08, -0.004, 0.002, 0.010)
+            case .kodakGold:
+                return (1.07, 1.03, 0.92, 0.018, 0.006, -0.004)
+            case .blackAndWhiteTriX, .ilfordHP5:
+                return (0.95, 0.95, 0.95, 0, 0, 0)
+            case .kodakEktar:
+                return (1.08, 1.01, 0.97, 0.010, -0.002, 0.002)
+            case .fujiProvia:
+                return (0.99, 1.02, 1.04, -0.002, 0.002, 0.004)
+            case .cinestill800T:
+                return (1.08, 0.98, 1.10, 0.006, -0.004, 0.012)
+            case .agfaVista:
+                return (1.07, 1.05, 0.94, 0.010, 0.006, -0.002)
+            case .polaroid600:
+                return (1.05, 0.96, 1.04, 0.020, 0.010, 0.018)
+            }
+        }()
+
+        guard let f = CIFilter(name: "CIColorMatrix") else { return img }
+        f.setValue(img, forKey: kCIInputImageKey)
+        f.setValue(CIVector(x: 1 + (values.r - 1) * i, y: 0, z: 0, w: 0), forKey: "inputRVector")
+        f.setValue(CIVector(x: 0, y: 1 + (values.g - 1) * i, z: 0, w: 0), forKey: "inputGVector")
+        f.setValue(CIVector(x: 0, y: 0, z: 1 + (values.b - 1) * i, w: 0), forKey: "inputBVector")
+        f.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+        f.setValue(CIVector(x: values.biasR * i, y: values.biasG * i, z: values.biasB * i, w: 0), forKey: "inputBiasVector")
+        return f.outputImage ?? img
+    }
+
+    private static func applyFilmTonePreset(_ preset: TonePreset, to img: CIImage) -> CIImage {
+        let points: [CIVector] = {
+            switch preset {
+            case .neutral:
+                return [CIVector(x: 0, y: 0), CIVector(x: 0.25, y: 0.25), CIVector(x: 0.5, y: 0.5), CIVector(x: 0.75, y: 0.75), CIVector(x: 1, y: 1)]
+            case .portraLift:
+                return [CIVector(x: 0, y: 0.045), CIVector(x: 0.25, y: 0.29), CIVector(x: 0.5, y: 0.52), CIVector(x: 0.75, y: 0.77), CIVector(x: 1, y: 0.98)]
+            case .velviaCrush:
+                return [CIVector(x: 0, y: 0.0), CIVector(x: 0.25, y: 0.18), CIVector(x: 0.5, y: 0.50), CIVector(x: 0.75, y: 0.84), CIVector(x: 1, y: 1.0)]
+            case .goldFlat:
+                return [CIVector(x: 0, y: 0.065), CIVector(x: 0.25, y: 0.29), CIVector(x: 0.5, y: 0.50), CIVector(x: 0.75, y: 0.72), CIVector(x: 1, y: 0.94)]
+            case .ektarPunch:
+                return [CIVector(x: 0, y: 0.0), CIVector(x: 0.25, y: 0.20), CIVector(x: 0.5, y: 0.51), CIVector(x: 0.75, y: 0.82), CIVector(x: 1, y: 1.0)]
+            case .proviaVivid:
+                return [CIVector(x: 0, y: 0.015), CIVector(x: 0.25, y: 0.24), CIVector(x: 0.5, y: 0.52), CIVector(x: 0.75, y: 0.79), CIVector(x: 1, y: 1.0)]
+            case .hp5Linear:
+                return [CIVector(x: 0, y: 0.025), CIVector(x: 0.25, y: 0.25), CIVector(x: 0.5, y: 0.50), CIVector(x: 0.75, y: 0.74), CIVector(x: 1, y: 0.96)]
+            case .cinestillGlow:
+                return [CIVector(x: 0, y: 0.055), CIVector(x: 0.25, y: 0.27), CIVector(x: 0.5, y: 0.50), CIVector(x: 0.75, y: 0.73), CIVector(x: 1, y: 0.95)]
+            case .fadedVintage:
+                return [CIVector(x: 0, y: 0.12), CIVector(x: 0.25, y: 0.31), CIVector(x: 0.5, y: 0.49), CIVector(x: 0.75, y: 0.68), CIVector(x: 1, y: 0.88)]
+            }
+        }()
+
+        guard let f = CIFilter(name: "CIToneCurve") else { return img }
+        f.setValue(img, forKey: kCIInputImageKey)
+        for (index, point) in points.enumerated() {
+            f.setValue(point, forKey: "inputPoint\(index)")
+        }
+        return f.outputImage ?? img
+    }
+
+    private static func applyFilmTint(to img: CIImage, amount: Float) -> CIImage {
+        let tint = CGFloat(max(-1, min(1, amount)))
+        guard let f = CIFilter(name: "CIColorMatrix") else { return img }
+        f.setValue(img, forKey: kCIInputImageKey)
+        f.setValue(CIVector(x: 1 + abs(tint) * 0.035, y: 0, z: 0, w: 0), forKey: "inputRVector")
+        f.setValue(CIVector(x: 0, y: 1 - tint * 0.08, z: 0, w: 0), forKey: "inputGVector")
+        f.setValue(CIVector(x: 0, y: 0, z: 1 + tint * 0.04, w: 0), forKey: "inputBVector")
+        f.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+        f.setValue(CIVector(x: tint * 0.010, y: -tint * 0.006, z: tint * 0.008, w: 0), forKey: "inputBiasVector")
+        return f.outputImage ?? img
+    }
+
+    private static func applySplitTone(to img: CIImage, shadows: Float, highlights: Float) -> CIImage {
+        let n = 16
+        let step = 1.0 / Float(n - 1)
+        var floats = [Float](repeating: 0, count: n * n * n * 4)
+
+        func toned(_ value: Float, lumaWeight: Float, isHighlight: Bool) -> Float {
+            let strength = isHighlight ? highlights : shadows
+            return value + strength * lumaWeight
+        }
+
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let rf = Float(r) * step
+                    let gf = Float(g) * step
+                    let bf = Float(b) * step
+                    let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
+                    let shadowW = max(0, min(1, (0.55 - luma) / 0.55)) * 0.08
+                    let highW = max(0, min(1, (luma - 0.45) / 0.55)) * 0.08
+
+                    var nr = rf + toned(0, lumaWeight: shadowW, isHighlight: false) + toned(0, lumaWeight: highW, isHighlight: true)
+                    var ng = gf + shadows * shadowW * 0.45 + highlights * highW * 0.45
+                    var nb = bf - shadows * shadowW * 0.85 - highlights * highW * 0.85
+                    nr = max(0, min(1, nr))
+                    ng = max(0, min(1, ng))
+                    nb = max(0, min(1, nb))
+
+                    let idx = (b * n * n + g * n + r) * 4
+                    floats[idx] = nr
+                    floats[idx + 1] = ng
+                    floats[idx + 2] = nb
+                    floats[idx + 3] = 1
+                }
+            }
+        }
+
+        guard let f = CIFilter(name: "CIColorCubeWithColorSpace"),
+              let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return img }
+        f.setValue(img, forKey: kCIInputImageKey)
+        f.setValue(n, forKey: "inputCubeDimension")
+        f.setValue(floats.withUnsafeBytes { Data($0) }, forKey: "inputCubeData")
+        f.setValue(cs, forKey: "inputColorSpace")
+        return f.outputImage ?? img
+    }
+
+    private static func applyHalation(to img: CIImage, amount: Float, radius: Float, warmth: Float) -> CIImage {
+        guard let bloom = CIFilter(name: "CIBloom") else { return img }
+        bloom.setValue(img, forKey: kCIInputImageKey)
+        bloom.setValue(max(0, amount) * 0.85, forKey: "inputIntensity")
+        bloom.setValue(max(1, radius), forKey: "inputRadius")
+        guard var glow = bloom.outputImage else { return img }
+
+        let bias = CGFloat(max(-1, min(1, warmth))) * CGFloat(amount)
+        if abs(bias) > 0.001, let matrix = CIFilter(name: "CIColorMatrix") {
+            matrix.setValue(glow, forKey: kCIInputImageKey)
+            matrix.setValue(CIVector(x: 1 + bias * 0.10, y: 0, z: 0, w: 0), forKey: "inputRVector")
+            matrix.setValue(CIVector(x: 0, y: 1 + bias * 0.025, z: 0, w: 0), forKey: "inputGVector")
+            matrix.setValue(CIVector(x: 0, y: 0, z: 1 - bias * 0.06, w: 0), forKey: "inputBVector")
+            matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+            glow = matrix.outputImage ?? glow
+        }
+
+        return glow.cropped(to: img.extent)
+    }
+
+    private static func applyGrain(to img: CIImage, amount: Float, size: Float, chroma: Float) -> CIImage {
         guard let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return img }
         // Tile at grain size, crop to image extent
         let tiled = noise
@@ -558,11 +873,12 @@ enum ImageProcessor {
             .cropped(to: img.extent)
         // Convert to mono luminance noise centred at 0
         let half = CGFloat(amount * 0.12)
+        let chromaMix = CGFloat(max(0, min(1, chroma)))
         guard let mono = CIFilter(name: "CIColorMatrix", parameters: [
             kCIInputImageKey:   tiled,
-            "inputRVector":     CIVector(x: half, y: 0, z: 0, w: 0),   // all channels
-            "inputGVector":     CIVector(x: half, y: 0, z: 0, w: 0),   // from input.r
-            "inputBVector":     CIVector(x: half, y: 0, z: 0, w: 0),
+            "inputRVector":     CIVector(x: half, y: half * chromaMix, z: 0, w: 0),
+            "inputGVector":     CIVector(x: half * (1 - chromaMix), y: half, z: half * chromaMix, w: 0),
+            "inputBVector":     CIVector(x: half * (1 - chromaMix), y: 0, z: half, w: 0),
             "inputAVector":     CIVector(x: 0,    y: 0, z: 0, w: 1),
             "inputBiasVector":  CIVector(x: -half/2, y: -half/2, z: -half/2, w: 0)
         ])?.outputImage else { return img }

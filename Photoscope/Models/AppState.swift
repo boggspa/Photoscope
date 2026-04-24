@@ -21,7 +21,7 @@ final class AppState: ObservableObject {
         didSet {
             // Persist the outgoing photo's adjustments before switching.
             if let old = oldValue {
-                photoEditStates[old.id] = currentEditState()
+                photoEditStates[old.id] = currentEditState(for: old.id)
             }
             loadSelectedImage()
         }
@@ -57,6 +57,10 @@ final class AppState: ObservableObject {
     /// Useful for transparency about which EXIF field was used for ISO detection.
     @Published var isoSource: String? = nil
 
+    /// RAW decode mode used for the currently selected source image.
+    /// Useful to prevent RAW-only features on preview decodes.
+    @Published var rawDecodeMode: RawDecodeMode = .notRaw
+
     /// Exposure analysis results (clipping detection, recovery suggestions).
     /// Set during processing if RAW metadata is available.
     @Published var exposureAnalysis: ExposureAnalysis? = nil
@@ -84,6 +88,19 @@ final class AppState: ObservableObject {
     var currentEXIFMetadata: EXIFMetadata {
         guard let photoID = selectedPhoto?.id else { return EXIFMetadata() }
         return photoEditStates[photoID]?.exifMetadata ?? EXIFMetadata()
+    }
+
+    /// Public accessor for the selected photo's persisted RAW decode/capture state.
+    var currentRawCapture: RawCaptureState {
+        guard let photoID = selectedPhoto?.id else { return RawCaptureState() }
+        return photoEditStates[photoID]?.rawCapture ?? RawCaptureState()
+    }
+
+    func isPhotoEdited(_ photo: PhotoItem) -> Bool {
+        if selectedPhoto?.id == photo.id {
+            return currentEditState(for: photo.id).hasVisualEdits
+        }
+        return photoEditStates[photo.id]?.hasVisualEdits ?? false
     }
 
     /// Adjustment clipboard for copy → paste across photos.
@@ -412,6 +429,13 @@ final class AppState: ObservableObject {
                 guard let photoId = self.selectedPhoto?.id else { return }
                 var state = self.photoEditStates[photoId] ?? PhotoEditState()
                 state.exifMetadata = newValue
+                state.rawCapture = RawCaptureState(
+                    decodeMode: state.rawCapture.decodeMode,
+                    nativeISO: newValue.cameraInfo.iso ?? state.rawCapture.nativeISO,
+                    isoSource: state.rawCapture.isoSource,
+                    cameraInfo: newValue.cameraInfo,
+                    rawMetadata: newValue.rawMetadata
+                )
                 self.photoEditStates[photoId] = state
                 self.recordUserInteraction()
             }
@@ -425,8 +449,16 @@ final class AppState: ObservableObject {
 
         var state = photoEditStates[photo.id] ?? PhotoEditState()
         state.exifMetadata.cameraInfo = fullExif.cameraInfo
+        state.exifMetadata.rawMetadata = fullExif.rawMetadata
+        state.exifMetadata.lastModified = fullExif.lastModified
         state.exifMetadata.editableMetadata.location = fullExif.editableMetadata.location
-
+        state.rawCapture = RawCaptureState(
+            decodeMode: state.rawCapture.decodeMode,
+            nativeISO: fullExif.cameraInfo.iso ?? state.rawCapture.nativeISO,
+            isoSource: state.rawCapture.isoSource,
+            cameraInfo: fullExif.cameraInfo,
+            rawMetadata: fullExif.rawMetadata
+        )
         photoEditStates[photo.id] = state
     }
 
@@ -524,12 +556,16 @@ final class AppState: ObservableObject {
         processedImage = nil
         nativeISO      = nil
         isoSource      = nil
+        rawDecodeMode  = .notRaw
         exposureAnalysis = nil
         exposureFusionAnalysis = nil
         imageVersion  += 1
         recordUserInteraction()  // Reset idle timer on photo selection
 
         guard var photo = selectedPhoto else { isProcessing = false; return }
+
+        let isFirstVisit = photoEditStates[photo.id] == nil
+        let fullExif = photo.loadFullEXIF()
 
         // Restore this photo's saved edit state (fresh defaults if never edited).
         // Assignments trigger scheduleProcessing() but return immediately (sourceImage == nil).
@@ -538,15 +574,31 @@ final class AppState: ObservableObject {
         correctionLayers = state.correctionLayers
         selectedLayerID  = state.selectedLayerID
         showMaskOverlay  = false
+        nativeISO      = state.rawCapture.nativeISO ?? fullExif.cameraInfo.iso
+        isoSource      = state.rawCapture.isoSource
+        rawDecodeMode  = state.rawCapture.decodeMode
+
+        // Preserve and refresh captured metadata on every load (for raw recovery + UI display).
+        var enrichedState = state
+        enrichedState.exifMetadata.cameraInfo = fullExif.cameraInfo
+        enrichedState.exifMetadata.rawMetadata = fullExif.rawMetadata
+        enrichedState.exifMetadata.lastModified = Date()
+        enrichedState.rawCapture = RawCaptureState(
+            decodeMode: state.rawCapture.decodeMode,
+            nativeISO: fullExif.cameraInfo.iso ?? state.rawCapture.nativeISO,
+            isoSource: state.rawCapture.isoSource,
+            cameraInfo: fullExif.cameraInfo,
+            rawMetadata: fullExif.rawMetadata
+        )
+        photoEditStates[photo.id] = enrichedState
 
         // Auto-apply lens correction profile if not already set
-        // Only apply to new edits (first time viewing this photo)
-        if colorAdjustments.lensCorrectionProfile == nil && photoEditStates[photo.id] == nil {
+        // Only apply to new edits (first time viewing this photo).
+        if colorAdjustments.lensCorrectionProfile == nil && isFirstVisit {
             // Load camera and lens metadata for profile matching
-            let exifData = photo.loadFullEXIF()
-            let cameraMake = exifData.cameraInfo.make
-            let lensModel = exifData.cameraInfo.lensModel
-            let focalLength = exifData.cameraInfo.focalLength
+            let cameraMake = fullExif.cameraInfo.make
+            let lensModel = fullExif.cameraInfo.lensModel
+            let focalLength = fullExif.cameraInfo.focalLength
 
             // Find matching lens correction profile
             if let matchingProfile = LensCorrectionManager.shared.findMatchingProfile(
@@ -562,11 +614,10 @@ final class AppState: ObservableObject {
 
         // Auto-apply camera profile if not already set
         // Only apply to new edits (first time viewing this photo)
-        if colorAdjustments.cameraProfile == nil && photoEditStates[photo.id] == nil {
+        if colorAdjustments.cameraProfile == nil && isFirstVisit {
             // Load camera metadata for profile matching
-            let exifData = photo.loadFullEXIF()
-            let cameraMake = exifData.cameraInfo.make
-            let cameraModel = exifData.cameraInfo.model
+            let cameraMake = fullExif.cameraInfo.make
+            let cameraModel = fullExif.cameraInfo.model
 
             // Find matching camera color profile
             if let matchingProfile = CameraProfileManager.shared.findMatchingProfile(
@@ -576,6 +627,16 @@ final class AppState: ObservableObject {
                 colorAdjustments.cameraProfile = matchingProfile
                 // Keep applyCameraProfile = true by default
                 colorAdjustments.applyCameraProfile = true
+            }
+        }
+
+        // Seed white balance to captured shot values on first visit when available.
+        if isFirstVisit {
+            if let temp = fullExif.cameraInfo.whiteBalanceTemperature, (2000...15000).contains(Int(temp)) {
+                colorAdjustments.whiteBalance = temp
+            }
+            if let tint = fullExif.cameraInfo.whiteBalanceTint {
+                colorAdjustments.tint = max(-150, min(150, tint))
             }
         }
 
@@ -596,14 +657,37 @@ final class AppState: ObservableObject {
             }
 
             // Step 2: Load full resolution in background
-            let img = photo.loadFullResolutionCIImage()
+            let fullLoad = photo.loadFullResolutionCIImageWithMode()
             let isoData = photo.readISOWithSource()
+            let resolvedNativeISO = fullExif.cameraInfo.iso ?? isoData?.iso
+            let resolvedISOSource = fullExif.cameraInfo.iso == nil ? isoData?.source : "EXIF"
+            let resolvedEXIF: EXIFMetadata = {
+                var metadata = fullExif
+                if metadata.cameraInfo.iso == nil {
+                    metadata.cameraInfo.iso = resolvedNativeISO
+                }
+                return metadata
+            }()
 
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
-                self.sourceImage = img
-                self.nativeISO   = isoData?.iso
-                self.isoSource   = isoData?.source
+                let capture = RawCaptureState(
+                    decodeMode: fullLoad.decodeMode,
+                    nativeISO: resolvedNativeISO,
+                    isoSource: resolvedISOSource,
+                    cameraInfo: resolvedEXIF.cameraInfo,
+                    rawMetadata: resolvedEXIF.rawMetadata
+                )
+                var refreshedState = self.photoEditStates[photo.id] ?? PhotoEditState()
+                refreshedState.exifMetadata.cameraInfo = resolvedEXIF.cameraInfo
+                refreshedState.exifMetadata.rawMetadata = resolvedEXIF.rawMetadata
+                refreshedState.exifMetadata.lastModified = Date()
+                refreshedState.rawCapture = capture
+                self.photoEditStates[photo.id] = refreshedState
+                self.sourceImage = fullLoad.image
+                self.rawDecodeMode = fullLoad.decodeMode
+                self.nativeISO   = resolvedNativeISO
+                self.isoSource   = resolvedISOSource
                 self.scheduleProcessing()
             }
         }
@@ -616,8 +700,9 @@ final class AppState: ObservableObject {
         let layers    = correctionLayers
         let nativeISO = self.nativeISO
         let selectedPhoto = self.selectedPhoto  // Capture for exposure analysis
-        let rawMetadata = currentEditState().exifMetadata.rawMetadata
-        let isRaw = selectedPhoto?.isRAW ?? false
+        let decodeMode = self.rawDecodeMode
+        let isRaw = (selectedPhoto?.isRAW ?? false) && decodeMode.isRawSensorData
+        let rawMetadata = isRaw ? currentEditState().exifMetadata.rawMetadata : nil
         isProcessing  = true
 
         processingTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -778,6 +863,7 @@ final class AppState: ObservableObject {
         let states       = photoEditStates          // snapshot
         let currentID    = selectedPhoto?.id
         let currentState = currentEditState()
+        let defaultState = PhotoEditState()
 
         let panel = NSOpenPanel()
         panel.canChooseFiles       = false
@@ -804,11 +890,16 @@ final class AppState: ObservableObject {
 
                     let state = (photo.id == currentID ? currentState : nil)
                                 ?? states[photo.id]
-                                ?? PhotoEditState()
+                                ?? defaultState
 
-                    if let source = photo.loadImage() {
-                        let iso        = photo.readISO()
-                        let rawMetadata = photo.loadRAWMetadata()
+                    let loaded = photo.loadFullResolutionCIImageWithMode()
+                    if let source = loaded.image {
+                        let rawMetadata = loaded.decodeMode.isRawSensorData
+                            ? (state.exifMetadata.rawMetadata.isValid ? state.exifMetadata.rawMetadata : photo.loadRAWMetadata())
+                            : nil
+                        let iso = state.rawCapture.nativeISO
+                            ?? state.exifMetadata.cameraInfo.iso
+                            ?? photo.readISO()
                         let baseCI = ImageProcessor.applyToCIImage(
                             state.colorAdjustments, source: source, nativeISO: iso, rawMetadata: rawMetadata)
 
@@ -862,13 +953,21 @@ final class AppState: ObservableObject {
         return "\(base)\(suffix).\(exportSettings.format.fileExtension)"
     }
 
-    /// Snapshot the current in-memory edit state.
-    private func currentEditState() -> PhotoEditState {
-        PhotoEditState(
-            colorAdjustments: colorAdjustments,
-            correctionLayers: correctionLayers,
-            selectedLayerID:  selectedLayerID
+    /// Snapshot the current in-memory edit state without dropping captured EXIF/RAW state.
+    private func currentEditState(for photoID: UUID? = nil) -> PhotoEditState {
+        let id = photoID ?? selectedPhoto?.id
+        var state = id.flatMap { photoEditStates[$0] } ?? PhotoEditState()
+        state.colorAdjustments = colorAdjustments
+        state.correctionLayers = correctionLayers
+        state.selectedLayerID = selectedLayerID
+        state.rawCapture = RawCaptureState(
+            decodeMode: rawDecodeMode,
+            nativeISO: nativeISO ?? state.exifMetadata.cameraInfo.iso,
+            isoSource: isoSource ?? state.rawCapture.isoSource,
+            cameraInfo: state.exifMetadata.cameraInfo,
+            rawMetadata: state.exifMetadata.rawMetadata
         )
+        return state
     }
 
     /// Static, nonisolated so it can be called from any thread / detached task.

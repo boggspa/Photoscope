@@ -78,7 +78,7 @@ enum ExposureAnalyzer {
         analysis.highlightsClipped = highlightClipping.isClipped
         analysis.highlightClippingPercentage = highlightClipping.percentage
         analysis.suggestedHighlightRecovery = highlightClipping.suggestedRecovery
-        analysis.isRecoverable = isRaw && rawMetadata?.whiteLevel != nil
+        analysis.isRecoverable = isRaw && rawMetadata != nil
 
         // Analyze shadows (crushed blacks)
         let shadowClipping = analyzeShadowClipping(
@@ -90,7 +90,6 @@ enum ExposureAnalyzer {
         analysis.suggestedShadowLift = shadowClipping.suggestedRecovery
 
         // Determine overall quality
-        let totalClipping = analysis.highlightClippingPercentage + analysis.shadowClippingPercentage
         analysis.exposureQuality = determineQuality(
             highlightClipping: analysis.highlightClippingPercentage,
             shadowClipping: analysis.shadowClippingPercentage,

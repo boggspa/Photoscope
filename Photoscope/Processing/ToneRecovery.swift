@@ -26,14 +26,23 @@ enum ToneRecovery {
         whiteLevel: Int? = nil,
         colorMatrix: [Double]? = nil
     ) -> [(x: Float, y: Float)] {
-        // Normalize white level to 0-1 range. 
-        // If whiteLevel is provided (e.g. from DNG tags), use it as the clipping threshold.
-        // For EDR RAW data, 1.0 is the nominal white, but data can exist above it.
-        let normalizedWhiteLevel: Float = 1.0
+        // Normalize white level to a working threshold in the 0..1.5 range.
+        // If whiteLevel is provided (e.g. from DNG tags), use it as clipping threshold.
+        // For EDR RAW data, values can exceed 1.0, so we keep up to 1.5.
+        let normalizedWhiteLevel: Float = {
+            if let white = whiteLevel {
+                let normalized = Float(white) / 65535.0
+                if normalized.isFinite {
+                    if normalized <= 0 { return 1.0 }
+                    return max(0.5, min(1.5, normalized))
+                }
+            }
+            return 1.0
+        }()
 
         // Define the recovery region (from white level down to 75% of scale)
         let recoveryStart = normalizedWhiteLevel
-        let recoveryEnd = normalizedWhiteLevel * 0.75
+        let recoveryEnd = max(0.5, normalizedWhiteLevel * 0.75)
 
         // Generate control points for the recovery curve
         var curve: [(x: Float, y: Float)] = []
@@ -79,7 +88,9 @@ enum ToneRecovery {
         colorMatrix: [Double]? = nil
     ) -> [(x: Float, y: Float)] {
         // Normalize black level to 0-1 range (assume 16-bit RAW: 0-65535)
-        let normalizedBlackLevel = blackLevel.map { Float($0) / 65535.0 } ?? 0.0
+        let normalizedBlackLevel = blackLevel.map {
+            min(0.25, max(0.0, Float($0) / 65535.0))
+        } ?? 0.0
 
         // Define the lift region (from black level up to 15% of scale)
         let liftStart = normalizedBlackLevel          // Where crushed blacks begin

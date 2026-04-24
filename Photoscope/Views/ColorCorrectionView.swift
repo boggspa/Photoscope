@@ -109,6 +109,13 @@ struct ColorCorrectionView: View {
 
                     SectionDivider()
 
+                    // ── Recovery ─────────────────────────────────────────────
+                    // RAW highlight/shadow recovery (only on base, not on correction layers)
+                    if appState.selectedLayerID == nil {
+                        RecoverySection(appState: appState, colorAdj: activeAdj)
+                        SectionDivider()
+                    }
+
                     // ── Colour ───────────────────────────────────────────────
                     GroupHeader("Colour")
                     ParamSlider("Vibrance",
@@ -135,14 +142,28 @@ struct ColorCorrectionView: View {
                     ParamSlider("Vignette",
                                 value: activeAdj.vignette,
                                 range: 0...2)
-                    ParamSlider("Noise Reduction",
+                    GroupHeader("Noise Reduction")
+                    ParamSlider("Luma",
                                 value: activeAdj.noiseReduction,
                                 range: 0...1)
+                    ParamSlider("Chroma",
+                                value: activeAdj.chromaNoiseReduction,
+                                range: 0...1)
+
+                    SectionDivider()
+
+                    // ── Split Tone ─────────────────────────────────────────
+                    SplitToneSection(splitTone: activeAdj.splitTone)
 
                     SectionDivider()
 
                     // ── FX ───────────────────────────────────────────────────
                     FXSection(fx: activeAdj.fx)
+
+                    SectionDivider()
+
+                    // ── Film Emulation ───────────────────────────────────────
+                    FilmEmulationSection(fx: activeAdj.fx)
                 }
                 .padding(.bottom, 8)
             }
@@ -367,6 +388,142 @@ struct HueBandRow: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 2)
         }
+    }
+}
+
+// MARK: - Split Tone section
+
+struct SplitToneSection: View {
+    @Binding var splitTone: SplitToneSettings
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    Text("Split Tone")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    if !splitTone.isIdentity {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 5, height: 5)
+                    }
+                    Spacer()
+                    if !splitTone.isIdentity {
+                        Button("Reset") {
+                            withAnimation { splitTone = SplitToneSettings() }
+                        }
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+                .padding(.bottom, expanded ? 2 : 6)
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(spacing: 0) {
+                    SplitToneBandEditor("Shadows", systemImage: "moon.fill", band: $splitTone.shadows)
+                    Divider().padding(.horizontal, 8).padding(.vertical, 3)
+                    SplitToneBandEditor("Highlights", systemImage: "sun.max.fill", band: $splitTone.highlights)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .padding(.bottom, 5)
+            }
+        }
+    }
+}
+
+private struct SplitToneBandEditor: View {
+    let title: String
+    let systemImage: String
+    @Binding var band: SplitToneBandSettings
+
+    init(_ title: String, systemImage: String, band: Binding<SplitToneBandSettings>) {
+        self.title = title
+        self.systemImage = systemImage
+        self._band = band
+    }
+
+    private var swatch: Color {
+        Color(
+            hue: max(0, min(1, band.hue / 360)),
+            saturation: max(0.35, band.saturation),
+            brightness: 0.95
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 1) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 12)
+                Circle()
+                    .fill(swatch)
+                    .frame(width: 8, height: 8)
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 5)
+
+            SplitToneSlider("H", value: $band.hue, range: 0...360, format: "%.0f°", tint: swatch)
+            SplitToneSlider("S", value: $band.saturation, range: 0...1, format: "%.2f", tint: swatch)
+            SplitToneSlider("L", value: $band.luma, range: -1...1, format: "%+.2f", tint: swatch)
+        }
+    }
+}
+
+private struct SplitToneSlider: View {
+    let label: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let format: String
+    let tint: Color
+
+    init(_ label: String,
+         value: Binding<Double>,
+         range: ClosedRange<Double>,
+         format: String,
+         tint: Color) {
+        self.label = label
+        self._value = value
+        self.range = range
+        self.format = format
+        self.tint = tint
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 10)
+            Slider(value: $value, in: range)
+                .controlSize(.mini)
+                .tint(tint)
+            Text(String(format: format, value))
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(isNeutral ? .tertiary : .primary)
+                .frame(width: 38, alignment: .trailing)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 1)
+    }
+
+    private var isNeutral: Bool {
+        label == "H" ? false : abs(value) < 0.0001
     }
 }
 

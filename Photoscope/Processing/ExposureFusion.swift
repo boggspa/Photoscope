@@ -99,7 +99,7 @@ enum ExposureFusion {
 
     /// Quickly compute histogram from CGImage for comparison.
     private static func computeQuickHistogram(_ image: CGImage) -> HistogramData {
-        return ScopeAnalyzer.analyze(image).histogram
+        return ScopeAnalyzer.analyze(CIImage(cgImage: image)).histogram
     }
 
     /// Compare how well each version preserves highlight detail.

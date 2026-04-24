@@ -5,6 +5,7 @@
 
 import SwiftUI
 import CoreLocation
+import os.log
 
 struct MetadataEditorView: View {
     @EnvironmentObject var appState: AppState
@@ -13,6 +14,9 @@ struct MetadataEditorView: View {
     @State private var showSaveTemplateDialog = false
     @State private var templateName = ""
     @State private var templates = MetadataTemplateManager.shared.sortedByUsage
+    @State private var showDiffDialog = false
+    @State private var pendingTemplateToDiff: MetadataTemplate?
+    @State private var currentDiff: MetadataDiff?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,9 +60,19 @@ struct MetadataEditorView: View {
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                         Menu {
-                            ForEach(templates) { template in
-                                Button(template.name) {
-                                    applyTemplate(template)
+                            let grouped = MetadataTemplateManager.shared.groupedByCamera
+                            let currentCameraModel = appState.metadataBinding.wrappedValue.cameraInfo.model
+
+                            // Show camera-grouped templates
+                            ForEach(Array(grouped.keys).sorted(), id: \.self) { cameraKey in
+                                if let templatesForCamera = grouped[cameraKey] {
+                                    Section(cameraKey) {
+                                        ForEach(templatesForCamera) { template in
+                                            Button(template.name) {
+                                                applyTemplate(template)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         } label: {
@@ -173,10 +187,26 @@ struct MetadataEditorView: View {
 
                     // Keywords
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Keywords")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
+                        HStack(spacing: 8) {
+                            Text("Keywords")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+
+                            // Auto-tag button if detection has run
+                            if !appState.metadataBinding.wrappedValue.detectedPlaces.isEmpty ||
+                               !appState.metadataBinding.wrappedValue.detectedPeople.isEmpty {
+                                Button {
+                                    autoTagKeywords()
+                                } label: {
+                                    Image(systemName: "wand.and.stars")
+                                        .font(.system(size: 9))
+                                }
+                                .buttonStyle(.bordered)
+                                .help("Suggest keywords from detected content")
+                            }
+                        }
+                        .padding(.horizontal, 4)
 
                         KeywordTagView(keywords: Binding(
                             get: { appState.metadataBinding.wrappedValue.editableMetadata.keywords },
@@ -253,6 +283,23 @@ struct MetadataEditorView: View {
                 )
                 .presentationDetents([.fraction(0.3)])
             }
+            .sheet(isPresented: $showDiffDialog) {
+                if let diff = currentDiff, let template = pendingTemplateToDiff {
+                    MetadataDiffDialog(
+                        templateName: template.name,
+                        diff: diff,
+                        onApply: {
+                            confirmApplyTemplate(template)
+                        },
+                        onCancel: {
+                            showDiffDialog = false
+                            pendingTemplateToDiff = nil
+                            currentDiff = nil
+                        }
+                    )
+                    .presentationDetents([.medium, .large])
+                }
+            }
         }
     }
 
@@ -261,21 +308,45 @@ struct MetadataEditorView: View {
     private func saveCurrentAsTemplate(name: String) {
         guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         let metadata = appState.metadataBinding.wrappedValue
+
+        // Auto-populate camera model from current photo
+        let cameraModel = MetadataTemplateManager.normalizeCameraModel(metadata.cameraInfo.model)
+
         let template = MetadataTemplate(
             name: name.trimmingCharacters(in: .whitespaces),
             description: "",
-            templateData: metadata.editableMetadata
+            templateData: metadata.editableMetadata,
+            cameraModel: cameraModel
         )
         MetadataTemplateManager.shared.saveTemplate(template)
         templates = MetadataTemplateManager.shared.sortedByUsage
     }
 
     private func applyTemplate(_ template: MetadataTemplate) {
+        let currentMetadata = appState.metadataBinding.wrappedValue
+        var proposedMetadata = currentMetadata
+        template.apply(to: &proposedMetadata, mergeKeywords: true)
+
+        // Calculate diff and show preview
+        let diff = MetadataDiff(
+            from: currentMetadata.editableMetadata,
+            to: proposedMetadata.editableMetadata
+        )
+
+        pendingTemplateToDiff = template
+        currentDiff = diff
+        showDiffDialog = true
+    }
+
+    private func confirmApplyTemplate(_ template: MetadataTemplate) {
         var metadata = appState.metadataBinding.wrappedValue
         template.apply(to: &metadata, mergeKeywords: true)
         appState.metadataBinding.wrappedValue = metadata
         MetadataTemplateManager.shared.markUsed(template.id)
         templates = MetadataTemplateManager.shared.sortedByUsage
+        showDiffDialog = false
+        pendingTemplateToDiff = nil
+        currentDiff = nil
     }
 
     // MARK: - Detection
@@ -590,24 +661,42 @@ struct LocationEditorView: View {
         isGeocoding = true
         geocodeError = nil
 
-        let geocoder = CLGeocoder()
-        let location = CLLocation(latitude: lat, longitude: lng)
-
-        geocoder.reverseGeocodeLocation(location) { placemarks, error in
-            DispatchQueue.main.async {
-                isGeocoding = false
-
-                if let error = error {
-                    geocodeError = "Failed to find address"
-                    return
-                }
-
-                if let placemark = placemarks?.first {
-                    let address = formatAddress(from: placemark)
-                    geocodedAddress = address
+        // Check cache first
+        Task {
+            if let cachedAddress = await ReverseGeocodingCache.shared.lookup(latitude: lat, longitude: lng) {
+                DispatchQueue.main.async {
+                    isGeocoding = false
+                    geocodedAddress = cachedAddress
                     geocodeError = nil
-                } else {
-                    geocodeError = "No address found"
+                }
+                return
+            }
+
+            // Cache miss: use CLGeocoder
+            let geocoder = CLGeocoder()
+            let clLocation = CLLocation(latitude: lat, longitude: lng)
+
+            geocoder.reverseGeocodeLocation(clLocation) { placemarks, error in
+                DispatchQueue.main.async {
+                    isGeocoding = false
+
+                    if let error = error {
+                        geocodeError = "Failed to find address"
+                        return
+                    }
+
+                    if let placemark = placemarks?.first {
+                        let address = formatAddress(from: placemark)
+                        geocodedAddress = address
+                        geocodeError = nil
+
+                        // Cache the result
+                        Task {
+                            await ReverseGeocodingCache.shared.store(latitude: lat, longitude: lng, address: address)
+                        }
+                    } else {
+                        geocodeError = "No address found"
+                    }
                 }
             }
         }
@@ -630,6 +719,29 @@ struct LocationEditorView: View {
         }
 
         return parts.joined(separator: ", ")
+    }
+}
+
+// MARK: - Keyword Suggestion (auto-tagging)
+
+extension MetadataEditorView {
+    private func autoTagKeywords() {
+        let currentMetadata = appState.metadataBinding.wrappedValue
+        let detectedPlaces = currentMetadata.detectedPlaces
+        let faceCount = currentMetadata.detectedPeople.count
+
+        let suggestions = KeywordSuggester.suggestKeywords(
+            from: detectedPlaces,
+            faceCount: faceCount
+        )
+
+        // Add suggestions that aren't already in keywords
+        var updatedMetadata = currentMetadata
+        let existingKeywords = Set(updatedMetadata.editableMetadata.keywords)
+        let newKeywords = suggestions.filter { !existingKeywords.contains($0) }
+
+        updatedMetadata.editableMetadata.keywords.append(contentsOf: newKeywords)
+        appState.metadataBinding.wrappedValue = updatedMetadata
     }
 }
 
@@ -770,6 +882,129 @@ struct SaveTemplateDialog: View {
             }
         }
         .padding(16)
+    }
+}
+
+// MARK: - Metadata Diff Dialog
+
+struct MetadataDiffDialog: View {
+    let templateName: String
+    let diff: MetadataDiff
+    let onApply: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            // Header
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Apply Template")
+                    .font(.system(size: 14, weight: .semibold))
+                HStack(spacing: 8) {
+                    Text(templateName)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Text(diff.summary)
+                        .font(.system(size: 10))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.blue.opacity(0.15))
+                        .cornerRadius(3)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+
+            Divider()
+
+            // Changes list
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if diff.changes.isEmpty {
+                        Text("No changes")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .padding(12)
+                    } else {
+                        ForEach(Array(diff.changes.enumerated()), id: \.offset) { _, change in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: changeTypeIcon(change.type))
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(changeTypeColor(change.type))
+                                    Text(change.fieldName)
+                                        .font(.system(size: 10, weight: .medium))
+                                    Spacer()
+                                }
+
+                                if !change.oldValue.isEmpty {
+                                    HStack(spacing: 4) {
+                                        Text("−")
+                                            .foregroundStyle(.red)
+                                            .font(.system(size: 9))
+                                        Text(change.oldValue)
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.red.opacity(0.7))
+                                            .lineLimit(1)
+                                    }
+                                }
+
+                                if !change.newValue.isEmpty {
+                                    HStack(spacing: 4) {
+                                        Text("+")
+                                            .foregroundStyle(.green)
+                                            .font(.system(size: 9))
+                                        Text(change.newValue)
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.green.opacity(0.7))
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color(nsColor: .controlBackgroundColor))
+                            .cornerRadius(4)
+                        }
+                    }
+                }
+                .padding(8)
+            }
+
+            Divider()
+
+            // Buttons
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    onCancel()
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("Apply") {
+                    onApply()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private func changeTypeIcon(_ type: FieldChange.ChangeType) -> String {
+        switch type {
+        case .added: return "plus.circle.fill"
+        case .removed: return "minus.circle.fill"
+        case .modified: return "pencil.circle.fill"
+        }
+    }
+
+    private func changeTypeColor(_ type: FieldChange.ChangeType) -> Color {
+        switch type {
+        case .added: return .green
+        case .removed: return .red
+        case .modified: return .blue
+        }
     }
 }
 

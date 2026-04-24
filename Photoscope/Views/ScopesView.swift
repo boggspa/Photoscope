@@ -43,6 +43,9 @@ struct ScopesView: View {
                 }
             }
         }
+        .task {
+            recompute()
+        }
         .onChange(of: appState.imageVersion) { _, _ in
             recompute()
         }
@@ -51,7 +54,7 @@ struct ScopesView: View {
     private func recompute() {
         guard let img = appState.processedImage else { scopeData = nil; return }
         Task.detached(priority: .background) {
-            let data = ScopeAnalyzer.analyze(img)
+            let data = ScopeAnalyzer.analyze(CIImage(cgImage: img))
             await MainActor.run { scopeData = data }
         }
     }

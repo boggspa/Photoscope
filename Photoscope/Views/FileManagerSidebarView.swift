@@ -252,9 +252,18 @@ struct PhotoRowView: View {
             .clipShape(RoundedRectangle(cornerRadius: 2))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(photo.displayName)
-                    .font(.system(size: 11))
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(photo.displayName)
+                        .font(.system(size: 11))
+                        .lineLimit(1)
+
+                    if appState.isPhotoEdited(photo) {
+                        Image(systemName: "tag.fill")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .help("Edited")
+                    }
+                }
                 if photo.isRAW {
                     Text("RAW")
                         .font(.system(size: 9))

@@ -87,6 +87,10 @@ struct FXSection: View {
                              range: 0.5...3,
                              format: "%.1f×",
                              icon: "squareshape.dotted.squareshape")
+                    FXSlider("Color",
+                             value: $fx.grainChroma,
+                             range: 0...1,
+                             icon: "circle.hexagongrid")
 
                     FXDivider()
 

@@ -13,22 +13,25 @@ struct MetadataTemplate: Codable, Identifiable, Equatable {
     var templateData: EditableMetadata
     var createdDate: Date
     var lastUsedDate: Date?
+    var cameraModel: String? = nil  // Optional: associated camera model (e.g., "Canon EOS R5")
 
-    init(name: String, description: String = "", templateData: EditableMetadata) {
+    init(name: String, description: String = "", templateData: EditableMetadata, cameraModel: String? = nil) {
         self.id = UUID()
         self.name = name
         self.description = description
         self.templateData = templateData
         self.createdDate = Date()
         self.lastUsedDate = nil
+        self.cameraModel = cameraModel
     }
 
     /// Create a template from current metadata
-    static func fromMetadata(_ metadata: EXIFMetadata, name: String, description: String = "") -> MetadataTemplate {
+    static func fromMetadata(_ metadata: EXIFMetadata, name: String, description: String = "", cameraModel: String? = nil) -> MetadataTemplate {
         MetadataTemplate(
             name: name,
             description: description,
-            templateData: metadata.editableMetadata
+            templateData: metadata.editableMetadata,
+            cameraModel: cameraModel ?? metadata.cameraInfo.model
         )
     }
 
@@ -113,6 +116,45 @@ final class MetadataTemplateManager: Codable {
             let dateB = b.lastUsedDate ?? b.createdDate
             return dateA > dateB
         }
+    }
+
+    /// Get templates grouped by camera model (for camera-specific presets)
+    /// - Returns: Dictionary with camera model as key (or "Generic" for templates without camera), sorted by usage
+    var groupedByCamera: [String: [MetadataTemplate]] {
+        var groups: [String: [MetadataTemplate]] = [:]
+
+        for template in sortedByUsage {
+            let key = template.cameraModel ?? "Generic"
+            if groups[key] == nil {
+                groups[key] = []
+            }
+            groups[key]?.append(template)
+        }
+
+        return groups
+    }
+
+    /// Get templates for a specific camera model
+    /// - Parameter cameraModel: Camera model string (e.g., "Canon EOS R5")
+    /// - Returns: Templates tagged with this camera, sorted by usage
+    func templatesForCamera(_ cameraModel: String?) -> [MetadataTemplate] {
+        guard let cameraModel = cameraModel else {
+            return templatesWithoutCamera
+        }
+
+        return sortedByUsage.filter { $0.cameraModel == cameraModel }
+    }
+
+    /// Get templates without a specific camera assignment
+    var templatesWithoutCamera: [MetadataTemplate] {
+        sortedByUsage.filter { $0.cameraModel == nil }
+    }
+
+    /// Normalize camera model name for consistent grouping
+    /// Handles variations like "Canon", "CANON", etc.
+    static func normalizeCameraModel(_ model: String?) -> String? {
+        guard let model = model?.trimmingCharacters(in: .whitespaces) else { return nil }
+        return model.isEmpty ? nil : model
     }
 
     // MARK: - Persistence

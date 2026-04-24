@@ -9,6 +9,30 @@ import CoreGraphics
 import CoreImage
 import ImageIO
 
+enum RawDecodeMode: String, Codable, Equatable {
+    case notRaw
+    case rawFilter
+    case rawCGImage
+    case embeddedPreview
+    case nonRaw
+    case failed
+
+    var isRawSensorData: Bool {
+        self == .rawFilter || self == .rawCGImage
+    }
+
+    var label: String {
+        switch self {
+        case .notRaw: return "Photo"
+        case .rawFilter: return "RAW (CIRAWFilter)"
+        case .rawCGImage: return "RAW (CGImageSource)"
+        case .embeddedPreview: return "Embedded preview"
+        case .nonRaw: return "Standard image"
+        case .failed: return "Unknown"
+        }
+    }
+}
+
 struct PhotoItem: Identifiable, Equatable {
     let id: UUID
     let url: URL
@@ -132,46 +156,101 @@ struct PhotoItem: Identifiable, Equatable {
     /// For RAW files, this uses CIRAWFilter to get extended dynamic range (EDR) data
     /// in linear space, which is essential for proper highlight recovery and ISO adjustments.
     func loadFullResolutionCIImage() -> CIImage? {
+        return loadFullResolutionCIImageWithMode().image
+    }
+
+    /// Load the full resolution image as a CIImage and report decode mode.
+    func loadFullResolutionCIImageWithDecodeMode() -> (image: CIImage?, decodeMode: RawDecodeMode) {
+        loadFullResolutionCIImageWithMode()
+    }
+
+    /// Load the full resolution image as a CIImage and report decode mode.
+    func loadFullResolutionCIImageWithMode() -> (image: CIImage?, decodeMode: RawDecodeMode) {
         if isRAW {
             // CIRAWFilter is the modern way to handle RAW files on macOS.
             // It provides access to the raw sensor data with full dynamic range.
-            let options: [String: Any] = [
-                kCIInputIgnoreImageOrientationKey as String: true,
-                kCIInputLinearSpaceKey as String: true
+            let options: [CIRAWFilterOption: Any] = [
+                .ignoreImageOrientation: true
             ]
-            
-            if let filter = CIRAWFilter(contentsOf: url, options: options) {
+
+            if let filter = CIRAWFilter(imageURL: url, options: options) {
                 // Return the linear output image for high-fidelity processing
-                return filter.outputImage
+                return (filter.outputImage, .rawFilter)
+            }
+
+            // Fallback to raw-capable CGImageSource decode before preview fallback.
+            let rawDecode = loadFullResolutionRawCGImageWithMode()
+            if let rawCG = rawDecode.image {
+                return (CIImage(cgImage: rawCG), rawDecode.decodeMode)
             }
         }
-        
+
         // Fallback for non-RAW or if CIRAWFilter fails: load via CGImage
-        guard let cgImg = loadFullResolution() else { return nil }
-        return CIImage(cgImage: cgImg)
+        let fallback = loadFullResolutionWithMode()
+        return (fallback.image.flatMap { CIImage(cgImage: $0) }, fallback.decodeMode)
     }
 
     /// Load the full resolution image (on-demand)
     func loadFullResolution() -> CGImage? {
+        return loadFullResolutionWithMode().image
+    }
+
+    /// Load the full resolution image (on-demand) and report decode mode.
+    func loadFullResolutionWithMode() -> (image: CGImage?, decodeMode: RawDecodeMode) {
+        if isRAW {
+            let rawDecode = loadFullResolutionRawCGImageWithMode()
+            if let _ = rawDecode.image {
+                return rawDecode
+            }
+        }
+
+        return loadStandardImageWithMode(isRawCandidate: isRAW)
+    }
+
+    private func loadStandardImageWithMode(isRawCandidate: Bool) -> (image: CGImage?, decodeMode: RawDecodeMode) {
         // CGImageSource handles most RAW formats natively on macOS
         // We ensure float support is enabled to preserve as much range as possible
+
         let opts: [CFString: Any] = [
             kCGImageSourceShouldCache: false,
             kCGImageSourceShouldAllowFloat: true
         ]
-        
+
         if let src = CGImageSourceCreateWithURL(url as CFURL, opts as CFDictionary),
            let img = CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary) {
-            return img
+            return (img, isRawCandidate ? .embeddedPreview : .nonRaw)
         }
-        
+
         // Fallback: exiftool for unsupported RAW formats (e.g. some Panasonic RW2 variations
         // on older macOS versions). Note that this extracted preview is usually a JPEG
         // and will NOT support high-quality highlight recovery.
-        return ExifToolBridge.extractPreview(from: url)
+        if isRawCandidate, let preview = ExifToolBridge.extractPreview(from: url) {
+            return (preview, .embeddedPreview)
+        }
+
+        return (nil, isRawCandidate ? .failed : .failed)
     }
 
-    /// Load the full resolution image (legacy name, redirects to loadFullResolution)
+    /// Load raw-capable CGImage decode and report mode.
+    private func loadFullResolutionRawCGImageWithMode() -> (image: CGImage?, decodeMode: RawDecodeMode) {
+        let rawOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldAllowFloat: true,
+            kCGImageSourceTypeIdentifierHint: "public.camera-raw-image" as CFString
+        ]
+
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, rawOptions as CFDictionary),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, rawOptions as CFDictionary)
+        else {
+            if let preview = ExifToolBridge.extractPreview(from: url) {
+                return (preview, .embeddedPreview)
+            }
+            return (nil, .failed)
+        }
+
+        return (img, .rawCGImage)
+    }
+
     func loadImage() -> CGImage? {
         loadFullResolution()
     }
@@ -183,7 +262,23 @@ struct PhotoItem: Identifiable, Equatable {
         guard let src   = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
               let exif  = props[kCGImagePropertyExifDictionary as String] as? [String: Any]
-        else { return nil }
+        else {
+            if let fallback = ExifToolBridge.extractFallbackMetadata(from: url) {
+                if let iso = Self.parseInt(fallback["ISO"]) {
+                    return (iso, "ExifTool-ISO")
+                }
+                if let iso = Self.parseInt(fallback["PhotographicSensitivity"]) {
+                    return (iso, "ExifTool-PhotographicSensitivity")
+                }
+                if let iso = Self.parseInt(fallback["RecommendedExposureIndex"]) {
+                    return (iso, "ExifTool-RecommendedExposureIndex")
+                }
+                if let iso = Self.parseInt(fallback["ExposureIndex"]) {
+                    return (iso, "ExifTool-ExposureIndex")
+                }
+            }
+            return nil
+        }
 
         // 1. Try ISOSpeedRatings (primary source, most common)
         if let arr = exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Int],
@@ -197,6 +292,28 @@ struct PhotoItem: Identifiable, Equatable {
         // 2. Try RecommendedExposureIndex (EXIF 2.3+, some manufacturers prefer this)
         if let rei = exif["RecommendedExposureIndex"] as? Int {
             return (rei, "RecommendedExposureIndex")
+        }
+        if let rei = exif[kCGImagePropertyExifExposureIndex as String] as? Int {
+            return (rei, "ExifExposureIndex")
+        }
+        if let rei = exif["PhotographicSensitivity"] as? Int {
+            return (rei, "PhotographicSensitivity")
+        }
+        if let rei = exif["ExposureIndex"] as? Int {
+            return (rei, "ExposureIndex")
+        }
+
+        if let rei = exif[kCGImagePropertyExifExposureIndex as String] as? Double,
+           rei > 0 && rei < Double(Int.max) {
+            return (Int(rei.rounded()), "ExifExposureIndex")
+        }
+        if let rei = exif["PhotographicSensitivity"] as? Double,
+           rei > 0 && rei < Double(Int.max) {
+            return (Int(rei.rounded()), "PhotographicSensitivity")
+        }
+        if let rei = exif["ExposureIndex"] as? Double,
+           rei > 0 && rei < Double(Int.max) {
+            return (Int(rei.rounded()), "ExposureIndex")
         }
 
         // 3. Try Nikon-specific ISO (from maker notes via TIFF dictionary)
@@ -223,6 +340,22 @@ struct PhotoItem: Identifiable, Equatable {
             }
         }
 
+        // As a final fallback, query exiftool when ImageIO did not expose ISO keys.
+        if let fallback = ExifToolBridge.extractFallbackMetadata(from: url) {
+            if let iso = Self.parseInt(fallback["ISO"]) {
+                return (iso, "ExifTool-ISO")
+            }
+            if let iso = Self.parseInt(fallback["PhotographicSensitivity"]) {
+                return (iso, "ExifTool-PhotographicSensitivity")
+            }
+            if let iso = Self.parseInt(fallback["RecommendedExposureIndex"]) {
+                return (iso, "ExifTool-RecommendedExposureIndex")
+            }
+            if let iso = Self.parseInt(fallback["ExposureIndex"]) {
+                return (iso, "ExifTool-ExposureIndex")
+            }
+        }
+
         return nil
     }
 
@@ -237,42 +370,117 @@ struct PhotoItem: Identifiable, Equatable {
     func loadRAWMetadata() -> RAWMetadata {
         var rawMeta = RAWMetadata()
 
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any]
-        else { return rawMeta }
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
 
-        // Try to get DNG-specific tags if present
-        // These are stored in the TIFF dictionary for DNG files
-        if let tiffDict = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-            // DNG WhiteLevel (tag 65536)
-            if let whiteLevel = tiffDict["WhiteLevel"] as? Int {
-                rawMeta.whiteLevel = whiteLevel
+            if let dngDict = props[kCGImagePropertyDNGDictionary as String] as? [String: Any] {
+                // Prefer native DNG fields when available
+                if let whiteLevel = Self.parseInt(dngDict[kCGImagePropertyDNGWhiteLevel as String]) {
+                    rawMeta.whiteLevel = whiteLevel
+                }
+
+                if let blackLevel = Self.parseInt(dngDict[kCGImagePropertyDNGBlackLevel as String]) {
+                    rawMeta.blackLevel = blackLevel
+                }
+                if rawMeta.blackLevel == nil,
+                   let blackLevels = dngDict[kCGImagePropertyDNGBlackLevel as String] as? [Any],
+                   let first = blackLevels.first,
+                   let value = Self.parseInt(first) {
+                    rawMeta.blackLevel = value
+                }
+
+                if let model = dngDict[kCGImagePropertyDNGLocalizedCameraModel as String] as? String {
+                    rawMeta.cameraModel = model
+                } else if let model = dngDict["UniqueCameraModel"] as? String {
+                    rawMeta.cameraModel = model
+                } else if let model = dngDict["CameraModel"] as? String {
+                    rawMeta.cameraModel = model
+                }
+
+                if rawMeta.uniqueID == nil,
+                   let uniqueID = dngDict["UniqueID"] as? String {
+                    rawMeta.uniqueID = uniqueID
+                }
+                if rawMeta.uniqueID == nil,
+                   let uniqueID = dngDict["UniqueCameraModel"] as? String {
+                    rawMeta.uniqueID = uniqueID
+                }
+
+                if let matrix = dngDict[kCGImagePropertyDNGColorMatrix1 as String] as? [Double] {
+                    rawMeta.colorMatrix1 = matrix
+                } else if let matrix = Self.parseDoubleArray(dngDict[kCGImagePropertyDNGColorMatrix1 as String]) {
+                    rawMeta.colorMatrix1 = matrix
+                }
+
+                if let matrix = dngDict[kCGImagePropertyDNGColorMatrix2 as String] as? [Double] {
+                    rawMeta.colorMatrix2 = matrix
+                } else if let matrix = Self.parseDoubleArray(dngDict[kCGImagePropertyDNGColorMatrix2 as String]) {
+                    rawMeta.colorMatrix2 = matrix
+                }
+
+                if let neutral = Self.parseDoubleArray(dngDict[kCGImagePropertyDNGAsShotNeutral as String]) {
+                    rawMeta.asShotNeutral = neutral
+                }
+                if let whiteXY = Self.parseDoubleArray(dngDict[kCGImagePropertyDNGAsShotWhiteXY as String]) {
+                    rawMeta.asShotWhiteXY = whiteXY
+                }
             }
 
-            // DNG BlackLevel (tag 50714) - may be array or single value
-            if let blackLevel = tiffDict["BlackLevel"] as? [Int], let first = blackLevel.first {
-                rawMeta.blackLevel = first
-            } else if let blackLevel = tiffDict["BlackLevel"] as? Int {
-                rawMeta.blackLevel = blackLevel
+            // Try to get DNG-specific tags if present.
+            // These are stored in the TIFF dictionary for many RAW files.
+            if let tiffDict = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+                // DNG WhiteLevel (tag 65536)
+                if let whiteLevel = Self.parseInt(tiffDict["WhiteLevel"]) {
+                    rawMeta.whiteLevel = rawMeta.whiteLevel ?? whiteLevel
+                }
+
+                // DNG BlackLevel (tag 50714) - may be array or single value
+                if let blackLevel = Self.parseInt(tiffDict["BlackLevel"]) {
+                    rawMeta.blackLevel = rawMeta.blackLevel ?? blackLevel
+                } else if let blackLevels = tiffDict["BlackLevel"] as? [Any],
+                          let first = blackLevels.first,
+                          let value = Self.parseInt(first) {
+                    rawMeta.blackLevel = rawMeta.blackLevel ?? value
+                }
+
+                // Camera model for RAW files
+                if let model = tiffDict[kCGImagePropertyTIFFModel as String] as? String {
+                    rawMeta.cameraModel = rawMeta.cameraModel ?? model
+                }
             }
 
-            // Camera model for RAW files
-            if let model = tiffDict[kCGImagePropertyTIFFModel as String] as? String {
-                rawMeta.cameraModel = model
+            // Try to extract ColorMatrix1 and ColorMatrix2 from EXIF or DNG tags
+            // These are typically in the main EXIF dictionary for DNG
+            if let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+                // ColorMatrix1 and ColorMatrix2 are usually in maker note or DNG tags
+                // For DNG files, they may be in the EXIF dictionary.
+                if rawMeta.colorMatrix1 == nil {
+                    if let matrix = exif["ColorMatrix1"] as? [Double] {
+                        rawMeta.colorMatrix1 = matrix
+                    } else if let matrix = Self.parseDoubleArray(exif["ColorMatrix1"]) {
+                        rawMeta.colorMatrix1 = matrix
+                    }
+                }
+
+                if rawMeta.colorMatrix2 == nil {
+                    if let matrix = exif["ColorMatrix2"] as? [Double] {
+                        rawMeta.colorMatrix2 = matrix
+                    } else if let matrix = Self.parseDoubleArray(exif["ColorMatrix2"]) {
+                        rawMeta.colorMatrix2 = matrix
+                    }
+                }
+
+                if rawMeta.asShotNeutral == nil {
+                    rawMeta.asShotNeutral = Self.parseDoubleArray(exif[kCGImagePropertyDNGAsShotNeutral as String])
+                }
+                if rawMeta.asShotWhiteXY == nil {
+                    rawMeta.asShotWhiteXY = Self.parseDoubleArray(exif[kCGImagePropertyDNGAsShotWhiteXY as String])
+                }
             }
         }
 
-        // Try to extract ColorMatrix1 and ColorMatrix2 from EXIF or DNG tags
-        // These are typically in the main EXIF dictionary for DNG
-        if let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] {
-            // ColorMatrix1 and ColorMatrix2 are usually in maker note or DNG tags
-            // For DNG files, they may be in the EXIF dictionary
-            if let matrix = exif["ColorMatrix1"] as? [Double] {
-                rawMeta.colorMatrix1 = matrix
-            }
-            if let matrix = exif["ColorMatrix2"] as? [Double] {
-                rawMeta.colorMatrix2 = matrix
-            }
+        if let rw2Meta = ExifToolBridge.extractRawMetadata(from: url) {
+            rawMeta.mergeIfMissing(from: rw2Meta)
         }
 
         return rawMeta
@@ -281,18 +489,65 @@ struct PhotoItem: Identifiable, Equatable {
     /// Load complete EXIF metadata from image file
     func loadFullEXIF() -> EXIFMetadata {
         var metadata = EXIFMetadata()
+        let fallback = ExifToolBridge.extractFallbackMetadata(from: url)
+        metadata.rawMetadata = loadRAWMetadata()
+
+        if let fallback = fallback {
+            // Use fallback first where ImageIO is incomplete (common for some RW2 variants).
+            metadata.cameraInfo.make = Self.parseString(fallback["Make"])
+            metadata.cameraInfo.model = Self.parseString(fallback["Model"])
+            metadata.cameraInfo.lensModel = Self.parseString(fallback["LensModel"])
+                ?? Self.parseString(fallback["Lens"])
+            metadata.cameraInfo.focalLength = Self.parseDouble(fallback["FocalLength"])
+            metadata.cameraInfo.aperture = Self.parseDouble(fallback["FNumber"])
+            metadata.cameraInfo.iso = Self.parseInt(fallback["ISO"])
+                ?? Self.parseInt(fallback["PhotographicSensitivity"])
+                ?? Self.parseInt(fallback["RecommendedExposureIndex"])
+                ?? Self.parseInt(fallback["ExposureIndex"])
+            metadata.cameraInfo.shutterSpeed = Self.parseDouble(fallback["ExposureTime"]).map { Self.formatShutterSpeed($0) }
+            metadata.cameraInfo.whiteBalanceMode = Self.parseString(fallback["WhiteBalanceMode"])
+                ?? Self.parseString(fallback["WhiteBalance"])
+            metadata.cameraInfo.whiteBalanceTemperature = Self.parseDouble(fallback["WhiteBalanceTemperature"])
+            metadata.cameraInfo.whiteBalanceTint = Self.parseDouble(fallback["WhiteBalanceTint"])
+        }
 
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any]
-        else { return metadata }
+        else {
+            if metadata.cameraInfo.whiteBalanceTemperature == nil {
+                metadata.cameraInfo.whiteBalanceTemperature = Self.extractWhiteBalanceTemperature(
+                    from: [:],
+                    dng: rawWBDictionary(from: metadata.rawMetadata)
+                )
+            }
+            if metadata.cameraInfo.whiteBalanceTint == nil {
+                metadata.cameraInfo.whiteBalanceTint = Self.extractWhiteBalanceTint(
+                    from: [:],
+                    dng: rawWBDictionary(from: metadata.rawMetadata)
+                )
+            }
+            metadata.lastModified = Date()
+            return metadata
+        }
 
         // Extract EXIF dictionary
         guard let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] else {
+            metadata.cameraInfo.whiteBalanceTemperature =
+                Self.extractWhiteBalanceTemperature(
+                    from: [:],
+                    dng: rawWBDictionary(from: metadata.rawMetadata)
+                )
+            metadata.cameraInfo.whiteBalanceTint =
+                Self.extractWhiteBalanceTint(
+                    from: [:],
+                    dng: rawWBDictionary(from: metadata.rawMetadata)
+                )
+            metadata.lastModified = Date()
             return metadata
         }
 
         // Camera info
-        var cameraInfo = CameraInfo()
+        var cameraInfo = metadata.cameraInfo
 
         // Camera make and model
         if let tiffDict = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
@@ -328,6 +583,22 @@ struct PhotoItem: Identifiable, Equatable {
             cameraInfo.iso = iso
         }
 
+        cameraInfo.whiteBalanceMode = Self.extractWhiteBalanceMode(from: exif)
+        if cameraInfo.whiteBalanceTemperature == nil {
+            cameraInfo.whiteBalanceTemperature = Self.extractWhiteBalanceTemperature(
+                from: exif,
+                dng: props[kCGImagePropertyDNGDictionary as String] as? [String: Any]
+                    ?? rawWBDictionary(from: metadata.rawMetadata)
+            )
+        }
+        if cameraInfo.whiteBalanceTint == nil {
+            cameraInfo.whiteBalanceTint = Self.extractWhiteBalanceTint(
+                from: exif,
+                dng: props[kCGImagePropertyDNGDictionary as String] as? [String: Any]
+                    ?? rawWBDictionary(from: metadata.rawMetadata)
+            )
+        }
+
         // Flash
         if let flashBits = exif[kCGImagePropertyExifFlash as String] as? Int {
             cameraInfo.flash = Self.formatFlash(flashBits)
@@ -340,8 +611,32 @@ struct PhotoItem: Identifiable, Equatable {
 
         metadata.cameraInfo = cameraInfo
 
+        // Some RAW variants (notably older RW2 paths) can expose only partial EXIF fields in ImageIO.
+        if let fallback = fallback {
+            if metadata.cameraInfo.whiteBalanceMode == nil {
+                metadata.cameraInfo.whiteBalanceMode =
+                    Self.parseString(fallback["WhiteBalanceMode"])
+                    ?? Self.parseString(fallback["WhiteBalance"])
+            }
+            if metadata.cameraInfo.whiteBalanceTemperature == nil {
+                metadata.cameraInfo.whiteBalanceTemperature = Self.parseDouble(fallback["WhiteBalanceTemperature"])
+            }
+            if metadata.cameraInfo.whiteBalanceTint == nil {
+                metadata.cameraInfo.whiteBalanceTint = Self.parseDouble(fallback["WhiteBalanceTint"])
+            }
+            if metadata.cameraInfo.iso == nil {
+                metadata.cameraInfo.iso = Self.parseInt(fallback["ISO"])
+                    ?? Self.parseInt(fallback["PhotographicSensitivity"])
+                    ?? Self.parseInt(fallback["RecommendedExposureIndex"])
+                    ?? Self.parseInt(fallback["ExposureIndex"])
+            }
+        }
+
         // Extract RAW-specific metadata (DNG tags, color matrices, etc.)
-        metadata.rawMetadata = loadRAWMetadata()
+        // Re-read once to ensure up-to-date metadata for all branches.
+        if metadata.rawMetadata.isValid == false {
+            metadata.rawMetadata = loadRAWMetadata()
+        }
 
         // Extract GPS data if present
         if let gpsDict = props[kCGImagePropertyGPSDictionary as String] as? [String: Any] {
@@ -364,7 +659,18 @@ struct PhotoItem: Identifiable, Equatable {
             metadata.editableMetadata.location = gpsLocation
         }
 
+        metadata.lastModified = Date()
         return metadata
+    }
+
+    // MARK: - Internal Metadata Helpers
+
+    /// Build a minimal DNG-style dictionary for WB fallback extraction.
+    private func rawWBDictionary(from rawMetadata: RAWMetadata) -> [String: Any]? {
+        var dng: [String: Any] = [:]
+        if let neutral = rawMetadata.asShotNeutral { dng["AsShotNeutral"] = neutral }
+        if let whiteXY = rawMetadata.asShotWhiteXY { dng["AsShotWhiteXY"] = whiteXY }
+        return dng.isEmpty ? nil : dng
     }
 
     // MARK: - Lens Data Extraction Helpers
@@ -672,6 +978,202 @@ struct PhotoItem: Identifiable, Equatable {
     }
 
     // MARK: - Private EXIF formatting helpers
+
+    private static func parseInt(_ value: Any?) -> Int? {
+        switch value {
+        case let intValue as Int:
+            return intValue
+        case let num as NSNumber:
+            return num.intValue
+        case let doubleValue as Double:
+            return Int(doubleValue.rounded())
+        case let floatValue as Float:
+            return Int(floatValue.rounded())
+        case let stringValue as String:
+            let trimmed = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return nil }
+            if let intValue = Int(trimmed) { return intValue }
+            if trimmed.lowercased().hasPrefix("0x"), let value = Int(trimmed.dropFirst(2), radix: 16) {
+                return value
+            }
+            if let doubleValue = Double(trimmed) { return Int(doubleValue.rounded()) }
+            return nil
+        case let array as [Any]:
+            return parseInt(array.first)
+        case let list as NSArray:
+            return parseInt(list.firstObject)
+        default:
+            return nil
+        }
+    }
+
+    private static func parseDouble(_ value: Any?) -> Double? {
+        switch value {
+        case let value as Double:
+            return value.isFinite ? value : nil
+        case let value as Float:
+            let dbl = Double(value)
+            return dbl.isFinite ? dbl : nil
+        case let value as Int:
+            return Double(value)
+        case let value as NSNumber:
+            return value.doubleValue
+        case let value as String:
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return nil }
+            if let dbl = Double(trimmed) {
+                return dbl.isFinite ? dbl : nil
+            }
+            return nil
+        case let value as [Any]:
+            return parseDouble(value.first)
+        case let value as NSArray:
+            return parseDouble(value.firstObject)
+        default:
+            return nil
+        }
+    }
+
+    private static func parseString(_ value: Any?) -> String? {
+        if let str = value as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+
+    private static func parseDoubleArray(_ value: Any?) -> [Double]? {
+        switch value {
+        case let direct as [Double]:
+            return direct.filter(\.isFinite)
+        case let array as [NSNumber]:
+            return array.map { $0.doubleValue }.filter { $0.isFinite }
+        case let array as [Any]:
+            let parsed = array.compactMap { parseDouble($0) }
+            return parsed.isEmpty ? nil : parsed
+        case let array as NSArray:
+            let parsed = array.compactMap { parseDouble($0) }
+            return parsed.isEmpty ? nil : parsed
+        case let stringValue as String:
+            let separators = CharacterSet(charactersIn: ", ;/")
+            let tokens = stringValue
+                .replacingOccurrences(of: "\n", with: " ")
+                .components(separatedBy: separators)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let parsed = tokens.compactMap { parseDouble($0) }
+            return parsed.isEmpty ? nil : parsed
+        case let data as Data:
+            if let stringValue = String(data: data, encoding: .utf8) {
+                return parseDoubleArray(stringValue)
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func extractWhiteBalanceMode(from exif: [String: Any]) -> String? {
+        let candidateKeys = [
+            kCGImagePropertyExifWhiteBalance as String,
+            "WhiteBalance",
+            "WhiteBalanceMode",
+            "WhiteBalanceMode_1",
+            "WBMode"
+        ]
+
+        for key in candidateKeys {
+            guard let value = exif[key] else { continue }
+            if let intValue = parseInt(value) {
+                switch intValue {
+                case 0:
+                    return "Auto"
+                case 1:
+                    return "Manual"
+                case 2:
+                    return "Unknown-2"
+                default:
+                    return "Mode \(intValue)"
+                }
+            }
+            if let str = value as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+
+        return nil
+    }
+
+    private static func extractWhiteBalanceTemperature(from exif: [String: Any], dng: [String: Any]?) -> Double? {
+        let explicitKeys = [
+            "WhiteBalanceTemperature",
+            "ColorTemperature",
+            "Kelvin"
+        ]
+
+        for key in explicitKeys {
+            if let dbl = parseDouble(exif[key]) {
+                if dbl > 800 && dbl < 25000 { return dbl }
+            }
+        }
+
+        if let dngWhiteXY = dng.flatMap({ parseDoubleArray($0["AsShotWhiteXY"] ) }),
+           dngWhiteXY.count >= 2 {
+            return whitePointToTemperature(x: dngWhiteXY[0], y: dngWhiteXY[1])
+        }
+
+        if let cameraModel = exif[kCGImagePropertyTIFFModel as String] as? String,
+           cameraModel.lowercased().contains("panasonic") {
+            // Most Panasonic cameras expose practical defaults around 4500–6500 depending profile.
+            return 5000
+        }
+
+        return nil
+    }
+
+    private static func extractWhiteBalanceTint(from exif: [String: Any], dng: [String: Any]?) -> Double? {
+        let explicitKeys = [
+            "WhiteBalanceTint",
+            "WhiteBalanceBias",
+            "WhiteBalanceBracketing",
+            "Tint",
+            "GreenMagenta"
+        ]
+
+        for key in explicitKeys {
+            if let dbl = parseDouble(exif[key]) {
+                return max(-150, min(150, dbl))
+            }
+        }
+
+        if let neutral = dng.flatMap({ parseDoubleArray($0["AsShotNeutral"]) }), neutral.count >= 3 {
+            let whiteGain = neutral[1]
+            guard whiteGain > 0 else { return nil }
+
+            let redGain = neutral[0] / whiteGain
+            let blueGain = neutral[2] / whiteGain
+            let redShift = (1.0 - redGain)
+            let blueShift = (blueGain - 1.0)
+            let tint = (blueShift - redShift) * 120.0
+            return max(-150, min(150, tint))
+        }
+
+        return nil
+    }
+
+    private static func whitePointToTemperature(x: Double, y: Double) -> Double? {
+        guard x >= 0.0, y >= 0.0, y < 1.0 else { return nil }
+
+        let denominator = (0.1858 - y)
+        guard abs(denominator) > 0.0001 else { return nil }
+        let n = (x - 0.3320) / denominator
+        let n2 = n * n
+        let n3 = n2 * n
+        let cct = 449.0 * n3 + 3525.0 * n2 + 6823.3 * n + 5520.33
+        let clamped = max(1000.0, min(25000.0, cct))
+        return clamped
+    }
 
     private static func formatShutterSpeed(_ seconds: Double) -> String {
         if seconds >= 1.0 {

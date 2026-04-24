@@ -15,6 +15,12 @@ struct CameraInfo: Codable, Equatable {
     var aperture: Double?              // f-number, e.g., 2.8
     var shutterSpeed: String?          // e.g., "1/125", "4\"", "0.008\""
     var iso: Int?
+    /// White balance rendering mode from EXIF (eg. "Auto", "Manual").
+    var whiteBalanceMode: String?
+    /// As-shot white balance temperature, when available (typically Kelvin).
+    var whiteBalanceTemperature: Double?
+    /// As-shot tint offset (green-magenta), when available.
+    var whiteBalanceTint: Double?
     var flash: String?                 // e.g., "Off", "On", "Auto"
     var dateTimeOriginal: Date?        // When photo was taken
     var exposureBias: Double?          // EV value
