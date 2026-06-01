@@ -8,11 +8,11 @@ This is an early open-source release. The app builds locally and is useful for e
 
 ## Requirements
 
-- macOS with the macOS 26 SDK available
-- Xcode capable of building a macOS 26 SwiftUI app
-- Optional: `exiftool` for RAW preview and metadata fallbacks
+- macOS 15.5 or later
+- Xcode with a recent macOS SDK available
+- Optional: `exiftool` for RAW preview and metadata fallbacks in unsandboxed development builds
 
-Install the optional `exiftool` dependency with Homebrew:
+Install the optional development `exiftool` dependency with Homebrew:
 
 ```sh
 brew install exiftool
@@ -34,6 +34,8 @@ xcodebuild -scheme Photoscope -configuration Debug -destination 'generic/platfor
 
 The project is configured without a checked-in Apple Developer Team ID. If Xcode asks for signing details, set your own team in Signing & Capabilities or use local/ad-hoc signing for development.
 
+Ad-hoc builds are intended for local development only. Public binary distribution should use your own Developer ID signing and notarization flow.
+
 ## Privacy
 
 Photoscope works with local image files selected by the user. It reads image pixels and metadata, may cache thumbnails/previews in the user's cache directory, and may persist app metadata such as library indexes, export presets, and reverse-geocoding cache entries in Application Support.
@@ -46,7 +48,9 @@ Most RAW handling uses macOS ImageIO/Core Image APIs. Some formats, especially P
 
 `exiftool` is not bundled in this repository. If a future distribution bundles it, the distribution must include the appropriate exiftool license and attribution.
 
-The app's sandbox setting is currently disabled because the RAW fallback launches a user-installed `exiftool` process. A hardened public distribution should revisit this and either add the right sandbox exceptions or make the fallback optional.
+The app sandbox is enabled with user-selected read/write file access. In sandboxed builds, Photoscope does not execute Homebrew or system `exiftool` paths. It only uses `exiftool` if a distribution bundles an executable helper inside the app and includes the required license and attribution. Unsandboxed local development builds may still use the Homebrew/system paths above.
+
+Saved projects include security-scoped bookmarks for imported source files when macOS grants access. Older `.photoscope` files without bookmarks may need photos re-imported if the sandbox cannot regain access to their original paths.
 
 ## Repository Notes
 

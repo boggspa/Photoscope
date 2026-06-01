@@ -178,6 +178,9 @@ final class AppState: ObservableObject {
     /// Per-photo edit state — keyed by PhotoItem.id.
     private var photoEditStates: [UUID: PhotoEditState] = [:]
 
+    /// Security-scoped URLs kept open while sandboxed project resources are loaded.
+    private var securityScopedResourceAccess: [URL: URL] = [:]
+
     /// Persisted library index (for faster startup)
     private var libraryIndex = ImageLibraryIndex()
 
@@ -330,6 +333,7 @@ final class AppState: ObservableObject {
 
     func importPhotos(urls: [URL]) {
         let deduped = urls.filter { url in !importedPhotos.contains(where: { $0.url == url }) }
+        deduped.forEach { startAccessingSecurityScopedResourceIfNeeded($0) }
         let newPhotos = deduped.map { PhotoItem(url: $0) }
         importedPhotos.append(contentsOf: newPhotos)
 
@@ -343,6 +347,63 @@ final class AppState: ObservableObject {
 
         // Show first-import ML detection prompt
         showFirstImportDialogIfNeeded()
+    }
+
+    private func startAccessingSecurityScopedResourceIfNeeded(_ url: URL) {
+        let key = url.standardizedFileURL
+        guard securityScopedResourceAccess[key] == nil else { return }
+        guard url.startAccessingSecurityScopedResource() else { return }
+        securityScopedResourceAccess[key] = url
+    }
+
+    private func stopAccessingSecurityScopedResourceIfUnused(_ url: URL) {
+        let key = url.standardizedFileURL
+        guard !importedPhotos.contains(where: { $0.url.standardizedFileURL == key }) else { return }
+        securityScopedResourceAccess.removeValue(forKey: key)?.stopAccessingSecurityScopedResource()
+    }
+
+    private func retainSecurityScopedResources(for photos: [PhotoItem]) {
+        let needed = Set(photos.map { $0.url.standardizedFileURL })
+        let unused = securityScopedResourceAccess.keys.filter { !needed.contains($0) }
+        for key in unused {
+            securityScopedResourceAccess.removeValue(forKey: key)?.stopAccessingSecurityScopedResource()
+        }
+    }
+
+    private func makeSecurityScopedBookmarkData(for url: URL) -> Data? {
+        let key = url.standardizedFileURL
+        let wasAlreadyAccessing = securityScopedResourceAccess[key] != nil
+        let didStartAccessing = wasAlreadyAccessing ? false : url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        return try? url.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+    }
+
+    private func resolveProjectPhotoURL(_ entry: PhotoscopeProjectPhotoEntry) -> URL? {
+        if let bookmarkData = entry.bookmarkData {
+            var isStale = false
+            if let resolvedURL = try? URL(
+                resolvingBookmarkData: bookmarkData,
+                options: [.withSecurityScope],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                startAccessingSecurityScopedResourceIfNeeded(resolvedURL)
+                return resolvedURL
+            }
+        }
+
+        guard let url = URL(string: entry.urlString) else { return nil }
+        startAccessingSecurityScopedResourceIfNeeded(url)
+        return url
     }
 
     func createVirtualCopy(of photo: PhotoItem? = nil) {
@@ -420,6 +481,7 @@ final class AppState: ObservableObject {
     func removePhoto(_ photo: PhotoItem) {
         photoEditStates.removeValue(forKey: photo.id)
         importedPhotos.removeAll { $0.id == photo.id }
+        stopAccessingSecurityScopedResourceIfUnused(photo.url)
         ImageCacheManager.shared.clearCache(for: photo.id)
 
         // Update library index
@@ -904,7 +966,8 @@ final class AppState: ObservableObject {
                 PhotoscopeProjectPhotoEntry(
                     id: $0.id,
                     urlString: $0.url.absoluteString,
-                    isVirtualCopy: $0.isVirtualCopy
+                    isVirtualCopy: $0.isVirtualCopy,
+                    bookmarkData: makeSecurityScopedBookmarkData(for: $0.url)
                 )
             },
             photoURLStrings:   importedPhotos.map { $0.url.absoluteString },
@@ -963,7 +1026,7 @@ final class AppState: ObservableObject {
 
             // Rebuild PhotoItem list from saved entries.
             let photos = project.photoEntries.compactMap { entry -> PhotoItem? in
-                guard let photoURL = URL(string: entry.urlString) else { return nil }
+                guard let photoURL = self.resolveProjectPhotoURL(entry) else { return nil }
                 // Skip files that no longer exist on disk.
                 guard FileManager.default.fileExists(atPath: photoURL.path) else { return nil }
                 var photo = PhotoItem(url: photoURL, id: entry.id, isVirtualCopy: entry.isVirtualCopy)
@@ -992,6 +1055,7 @@ final class AppState: ObservableObject {
             // Apply on main actor.
             self.importedPhotos  = photos
             self.photoEditStates = restoredStates
+            self.retainSecurityScopedResources(for: photos)
 
             // Select the photo that was active at save time (or the first).
             let target = photos.first(where: { $0.id == selectedPhotoID })

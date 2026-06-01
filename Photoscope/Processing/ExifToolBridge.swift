@@ -5,11 +5,9 @@
 //  Wraps the exiftool CLI to extract embedded preview JPEGs from RAW files
 //  that macOS CGImageSource cannot decode natively (e.g. Panasonic RW2).
 //
-//  NOTE: Running Process() requires the App Sandbox to be disabled or relaxed.
-//  In Xcode, set Signing & Capabilities › App Sandbox › User Selected Files to
-//  "Read/Write", and add a Temporary Exception for the exiftool executable path
-//  if you need full sandbox compliance. For development builds, disabling the
-//  sandbox entirely is simplest.
+//  In sandboxed builds, Photoscope only uses an exiftool executable bundled
+//  inside the app. Homebrew/system paths are used only for unsandboxed local
+//  development builds.
 
 import Foundation
 import CoreGraphics
@@ -19,22 +17,40 @@ typealias RawMetadataDictionary = [String: Any]
 
 nonisolated enum ExifToolBridge {
 
-    private static let searchPaths = [
+    private static let developerSearchPaths = [
         "/opt/homebrew/bin/exiftool",  // Apple Silicon Homebrew
         "/usr/local/bin/exiftool",     // Intel Homebrew
         "/usr/bin/exiftool"
     ]
 
-    static var exiftoolPath: String? {
-        searchPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
+    static var exiftoolURL: URL? {
+        if let bundled = bundledExecutableURL {
+            return bundled
+        }
+
+        guard !isRunningInAppSandbox else {
+            return nil
+        }
+
+        return developerSearchPaths
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
     }
 
-    static var isAvailable: Bool { exiftoolPath != nil }
+    static var exiftoolPath: String? {
+        exiftoolURL?.path
+    }
+
+    static var isAvailable: Bool { exiftoolURL != nil }
+
+    static var isSandboxFallbackRestricted: Bool {
+        isRunningInAppSandbox && bundledExecutableURL == nil
+    }
 
     /// Extracts the largest embedded preview from a RAW file using exiftool.
     /// Falls back through multiple tag names in order of preference.
     static func extractPreview(from url: URL) -> CGImage? {
-        guard let tool = exiftoolPath else { return nil }
+        guard let tool = exiftoolURL else { return nil }
         for tag in ["-JpgFromRaw", "-PreviewImage", "-ThumbnailImage"] {
             if let image = runExtraction(tag: tag, url: url, tool: tool) { return image }
         }
@@ -95,9 +111,22 @@ nonisolated enum ExifToolBridge {
 
     // MARK: - Private
 
-    private static func runExtraction(tag: String, url: URL, tool: String) -> CGImage? {
+    private static var bundledExecutableURL: URL? {
+        let candidates = [
+            Bundle.main.url(forAuxiliaryExecutable: "exiftool"),
+            Bundle.main.url(forResource: "exiftool", withExtension: nil)
+        ].compactMap { $0 }
+
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    private static var isRunningInAppSandbox: Bool {
+        ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+    }
+
+    private static func runExtraction(tag: String, url: URL, tool: URL) -> CGImage? {
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: tool)
+        proc.executableURL = tool
         proc.arguments = ["-b", tag, url.path]
 
         let pipe = Pipe()
@@ -119,10 +148,10 @@ nonisolated enum ExifToolBridge {
     /// Runs `exiftool` with a conservative metadata extraction profile.
     /// The tags are chosen to provide RAW-aware values used for recovery math.
     private static func runMetadataExtraction(url: URL, tags: [String]) -> RawMetadataDictionary? {
-        guard let tool = exiftoolPath else { return nil }
+        guard let tool = exiftoolURL else { return nil }
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: tool)
+        proc.executableURL = tool
         var arguments = ["-json", "-n"]
         arguments.append(contentsOf: tags)
         arguments.append(url.path)

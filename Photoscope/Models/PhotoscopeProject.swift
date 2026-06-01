@@ -19,8 +19,8 @@ extension UTType {
 // MARK: - Project model
 
 struct PhotoscopeProject: Codable {
-    /// Bump when the schema changes. Version 2 adds stable per-entry IDs for virtual copies.
-    var version: Int = 2
+    /// Bump when the schema changes. Version 3 adds optional security-scoped bookmarks.
+    var version: Int = 3
 
     /// Stable library entries. Multiple entries may point to the same source URL.
     var photoEntries: [PhotoscopeProjectPhotoEntry]
@@ -41,7 +41,7 @@ struct PhotoscopeProject: Codable {
     var selectedURLString: String?
 
     init(
-        version: Int = 2,
+        version: Int = 3,
         photoEntries: [PhotoscopeProjectPhotoEntry]? = nil,
         photoURLStrings: [String],
         editStates: [String: PhotoEditState],
@@ -87,6 +87,7 @@ struct PhotoscopeProjectPhotoEntry: Codable, Equatable {
     var id: UUID
     var urlString: String
     var isVirtualCopy: Bool = false
+    var bookmarkData: Data? = nil
 }
 
 struct PhotoCullMetadata: Codable, Equatable {
