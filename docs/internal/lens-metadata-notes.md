@@ -1,17 +1,12 @@
-# Lens Database Integration - Implementation Summary
-
-**Date:** April 2, 2026
-**Status:** ✅ Complete - Build Successful
-
----
+# Lens Metadata Notes
 
 ## Overview
 
-Successfully implemented **Lens Database Integration** for Photoscope, extending lens metadata extraction and display capabilities. The feature extracts lens information from EXIF data and displays it in the Recovery panel's Advanced Controls section.
+These notes describe Photoscope's lens metadata extraction and display paths. They are development context for contributors, not a public feature guarantee.
 
 ---
 
-## What Was Implemented
+## Current Implementation
 
 ### 1. Extended Data Model (Phase 1)
 
@@ -207,41 +202,38 @@ User sees lens info in UI
 | `Models/PhotoItem.swift` | Modified | Added 3 extraction methods | +150 |
 | `Views/RecoveryView.swift` | Modified | Added lens display block in Advanced Controls | +65 |
 | `Processing/LensNormalizer.swift` | Created | Lens utility enum with 7 methods | ~240 |
-| `LENS_DATABASE_TESTING.md` | Created | Comprehensive testing guide | ~900 |
-| `LENS_DATABASE_SUMMARY.md` | Created | This implementation summary | (this file) |
-
-**Total new code:** ~475 lines (utilities + UI)
-**Total documentation:** ~900 lines (testing guide)
+| `docs/internal/testing/lens-metadata-testing.md` | Testing guide | Manual lens metadata checks |
+| `docs/internal/lens-metadata-notes.md` | Notes | Lens metadata implementation context |
 
 ---
 
 ## Key Features
 
-✅ **EXIF Extraction:**
+**EXIF Extraction:**
 - Lens manufacturer and model from standard EXIF
 - Focal length range (min/max) from LensInfo array
 - Aperture range from APEX values
 - 35mm equivalent focal length
 
-✅ **UI Display:**
-- Professional lens names (ƒ/ symbol, normalized formatting)
+**UI Display:**
+- Normalized lens names and aperture notation
 - Actual shooting settings (focal length + aperture used)
 - Focal range and aperture range for zoom lenses
 - Graceful handling of missing data
 
-✅ **Robust Parsing:**
+**Robust Parsing:**
 - Handles multiple value types (Double, NSNumber)
 - Extracts focal ranges with dash or en-dash
 - Converts APEX aperture values to f-numbers
 - Validates extracted values
 
-✅ **Extensible Design:**
+**Extensible Design:**
 - LensNormalizer utility ready for future features
 - Foundation for lens correction profiles
 - Camera manufacturer detection
 - Lens type categorization
 
-✅ **Testing & Documentation:**
+**Testing & Documentation:**
 - Detailed testing procedures
 - Camera-specific test matrices
 - Edge case coverage
@@ -268,28 +260,17 @@ User sees lens info in UI
 
 ---
 
-## Build Status
+## Implemented Areas
 
-✅ **BUILD SUCCEEDED**
-
-- No compilation errors
-- No new warnings introduced
-- All existing functionality preserved
-- Clean build artifacts
-
----
-
-## What Works Now
-
-✅ Extract lens manufacturer from EXIF
-✅ Extract lens model with normalization
-✅ Parse focal length ranges (zoom lenses)
-✅ Parse aperture ranges from LensInfo
-✅ Display lens info in Recovery Advanced Controls
-✅ Handle missing lens data gracefully
-✅ Professional formatting (ƒ/ symbol, spacing)
-✅ Utilities for future lens correction features
-✅ Comprehensive testing documentation
+- Extract lens manufacturer from EXIF
+- Extract lens model with normalization
+- Parse focal length ranges for zoom lenses
+- Parse aperture ranges from LensInfo
+- Display lens info in Recovery Advanced Controls
+- Handle missing lens data gracefully
+- Keep aperture notation consistent with the rest of the UI
+- Provide utilities for future lens correction features
+- Keep testing notes for manual verification
 
 ---
 
@@ -352,16 +333,6 @@ Follow LENS_DATABASE_TESTING.md for:
 
 ---
 
-## Conclusion
-
-The Lens Database Integration successfully extends Photoscope's metadata capabilities to provide users with comprehensive lens information. The implementation is clean, well-tested, and provides a solid foundation for future lens-related features such as distortion correction and lens profiles.
-
-The feature integrates seamlessly with the existing Recovery system and maintains full backward compatibility. All code follows established patterns in the codebase and includes robust error handling for edge cases.
-
-**Status: Production Ready** 🚀
-
----
-
 ## Next Steps
 
 1. Test with real RAW files from your camera collection
@@ -375,12 +346,9 @@ The feature integrates seamlessly with the existing Recovery system and maintain
 
 ---
 
-## Contact & Support
+## References
 
-For questions about the implementation:
-- See `LENS_DATABASE_TESTING.md` for testing procedures
+- See `testing/lens-metadata-testing.md` for testing procedures
 - Review `LensNormalizer.swift` for parsing utilities
 - Check `PhotoItem.swift` for extraction logic
 - Examine `RecoveryView.swift` for UI integration
-
-Good luck with your photography workflow! 📷

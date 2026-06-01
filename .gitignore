@@ -16,10 +16,6 @@ xcuserdata/
 .build/
 .swiftpm/
 
-# Local editor/tool state
-.claude/
+# Local editor state
 .vscode/
 .idea/
-
-# Local session notes
-SESSION_SUMMARY.md

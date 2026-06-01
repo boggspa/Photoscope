@@ -448,25 +448,6 @@ struct ImageViewportView: View {
             .onEnded   { _ in baseScale = scale }
     }
 
-    // MARK: - Zoom controls
-
-    private var zoomHUD: some View {
-        HStack(spacing: 6) {
-            Button { zoom(by: 1 / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
-            Text("\(Int(scale * 100))%")
-                .font(.caption.monospacedDigit())
-                .frame(width: 38)
-            Button { zoom(by: 1.5) } label: { Image(systemName: "plus.magnifyingglass") }
-            Divider().frame(height: 14)
-            Button { resetView() } label: { Image(systemName: "arrow.uturn.backward") }
-                .help("Reset zoom (double-click image)")
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    }
-
     private func zoom(by factor: CGFloat) {
         withAnimation(.easeInOut(duration: 0.15)) {
             scale = max(0.05, min(20, scale * factor))

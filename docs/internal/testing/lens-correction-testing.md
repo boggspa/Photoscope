@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document provides comprehensive testing procedures for the Lens Correction Profiles system implemented in Photoscope. Testing covers:
+This document provides testing procedures for the Lens Correction Profiles system in Photoscope. Testing covers:
 
 1. Profile matching accuracy and matching logic
 2. Visual verification of optical corrections (distortion, vignetting, CA)
@@ -656,6 +656,6 @@ Lens Correction Profiles provide significant value for optical correction withou
 1. **Accuracy**: Profiles match the correct lenses
 2. **Visual Quality**: Corrections improve image quality without artifacts
 3. **Usability**: UI integration is smooth and intuitive
-4. **Robustness**: Edge cases handled gracefully
+4. **Resilience**: Edge cases handled gracefully
 
-All tests in this guide should pass for the feature to be considered production-ready.
+Use these tests as release-review criteria.

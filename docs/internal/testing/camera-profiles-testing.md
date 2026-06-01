@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document provides comprehensive testing procedures for the Camera Profiles feature implemented in Photoscope. Camera profiles use Adobe DCP (Digital Camera Profile) files and camera-specific color matrices to enable accurate, per-camera color rendering.
+This document provides testing procedures for the Camera Profiles feature in Photoscope. Camera profiles use Adobe DCP (Digital Camera Profile) files and camera-specific color matrices to enable accurate, per-camera color rendering.
 
 Testing covers:
 
@@ -691,7 +691,7 @@ Camera Profiles provide professional color accuracy by applying camera-specific 
 1. **Accuracy**: Profiles match the correct cameras and apply correct matrices
 2. **Visual Quality**: Color rendering is accurate and natural
 3. **Usability**: Auto-apply works, UI is intuitive, controls responsive
-4. **Robustness**: Edge cases handled gracefully, no crashes
+4. **Resilience**: Edge cases handled gracefully, no crashes observed
 5. **Performance**: Processing efficient, real-time preview smooth
 
-All tests in this guide should pass for the feature to be considered production-ready.
+Use these tests as release-review criteria.

@@ -61,7 +61,6 @@ struct MetadataEditorView: View {
                             .foregroundStyle(.secondary)
                         Menu {
                             let grouped = MetadataTemplateManager.shared.groupedByCamera
-                            let currentCameraModel = appState.metadataBinding.wrappedValue.cameraInfo.model
 
                             // Show camera-grouped templates
                             ForEach(Array(grouped.keys).sorted(), id: \.self) { cameraKey in
@@ -834,7 +833,7 @@ struct LocationEditorView: View {
                 DispatchQueue.main.async {
                     isGeocoding = false
 
-                    if let error = error {
+                    if error != nil {
                         geocodeError = "Failed to find address"
                         return
                     }
@@ -934,7 +933,7 @@ struct DetectedPeopleSection: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
-                                .placeholder(when: face.userLabel.isEmpty) {
+                                .emptyTextOverlay(when: face.userLabel.isEmpty) {
                                     Text("Unlabeled person")
                                         .foregroundStyle(.secondary)
                                         .font(.system(size: 10))
@@ -955,12 +954,12 @@ struct DetectedPeopleSection: View {
     }
 }
 
-// MARK: - Placeholder modifier for TextFields
+// MARK: - Empty text overlay
 
 extension View {
-    func placeholder<Content: View>(when shouldShow: Bool, alignment: Alignment = .leading, @ViewBuilder placeholder: () -> Content) -> some View {
+    func emptyTextOverlay<Content: View>(when shouldShow: Bool, alignment: Alignment = .leading, @ViewBuilder content: () -> Content) -> some View {
         ZStack(alignment: alignment) {
-            placeholder().opacity(shouldShow ? 1 : 0)
+            content().opacity(shouldShow ? 1 : 0)
             self
         }
     }
@@ -998,20 +997,6 @@ struct DetectedPlacesSection: View {
                     .proCard(cornerRadius: PhotoscopeTheme.cardCorner)
                 }
             }
-        }
-    }
-}
-
-// MARK: - Flow Layout for Tags (HStack wrapping)
-
-/// Simple horizontal layout that wraps keywords - uses HStack with Spacer for simplicity
-struct FlowLayoutWrapper<Content: View>: View {
-    let spacing: CGFloat
-    let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            content()
         }
     }
 }

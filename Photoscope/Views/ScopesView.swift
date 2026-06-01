@@ -41,9 +41,9 @@ struct ScopesView: View {
                         VectorscopeView(data: data.vectorscope)
                             .frame(height: h)
                     } else {
-                        placeholderScope("Histogram",   h: h)
-                        placeholderScope("RGB Parade",  h: h)
-                        placeholderScope("Vectorscope", h: h)
+                        emptyScopeView("Histogram", h: h)
+                        emptyScopeView("RGB Parade", h: h)
+                        emptyScopeView("Vectorscope", h: h)
                     }
                 }
             }
@@ -64,7 +64,7 @@ struct ScopesView: View {
         }
     }
 
-    private func placeholderScope(_ label: String, h: CGFloat) -> some View {
+    private func emptyScopeView(_ label: String, h: CGFloat) -> some View {
         ZStack {
             PhotoscopeTheme.scopeFill
             Text(label)

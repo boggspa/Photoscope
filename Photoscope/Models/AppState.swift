@@ -7,7 +7,7 @@ import SwiftUI
 import AppKit
 import Combine
 import CoreText
-import CoreText
+import OSLog
 
 struct AppNotification: Identifiable, Equatable {
     enum Kind: Equatable {
@@ -159,7 +159,7 @@ final class AppState: ObservableObject {
     /// Current cache size in bytes
     @Published var currentCacheSize: Int64 = 0
 
-    // MARK: - Private
+    // MARK: - Processing state
 
     /// The unprocessed source image (EDR/linear if RAW) — used as input to the pipeline.
     @Published var sourceImage: CIImage?
@@ -240,7 +240,8 @@ final class AppState: ObservableObject {
         do {
             try libraryIndex.save()
         } catch {
-            print("Failed to save library index on app quit: \(error)")
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "io.github.boggspa.Photoscope", category: "AppState")
+                .error("Failed to save library index on app quit: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -473,7 +474,8 @@ final class AppState: ObservableObject {
                     }
                 }
             } catch {
-                print("Detection failed for photo: \(error)")
+                Logger(subsystem: Bundle.main.bundleIdentifier ?? "io.github.boggspa.Photoscope", category: "AppState")
+                    .error("Detection failed for photo: \(error.localizedDescription, privacy: .public)")
             }
         }
     }

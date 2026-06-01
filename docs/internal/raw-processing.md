@@ -1,26 +1,26 @@
-# Photoscope RAW ISO Processing Enhancement
+# RAW Processing Notes
 
 ## Overview
 
-This document describes the enhanced RAW ISO processing capabilities implemented in Photoscope, focusing on native macOS framework approaches that improve RAW handling while maintaining compatibility with both RAW and JPEG workflows.
+This document describes Photoscope's current RAW and ISO metadata paths. The app primarily relies on native macOS frameworks and uses optional `exiftool` integration only where the build and sandbox configuration allow it.
 
-## Supported RAW Formats
+## RAW Format Handling
 
-Photoscope supports the following RAW formats via native macOS `CGImageSource`:
+RAW compatibility depends on the macOS ImageIO/Core Image stack available on the user's system. The table below reflects the intended handling path rather than a guarantee for every camera model.
 
-| Format | Extension | Fully Supported | Notes |
-|--------|-----------|-----------------|-------|
-| Canon RAW | `.cr2`, `.cr3` | ✓ | Full CGImageSource support |
-| Nikon RAW | `.nef` | ✓ | Full CGImageSource support |
-| Sony RAW | `.arw` | ✓ | Full CGImageSource support |
-| Adobe DNG | `.dng` | ✓ | Full support including color matrices |
-| Fujifilm | `.raf` | ✓ | Full CGImageSource support |
-| Olympus | `.orf` | ✓ | Full CGImageSource support |
-| Pentax | `.pef` | ✓ | Full CGImageSource support |
-| Samsung | `.srw` | ✓ | Full CGImageSource support |
-| Panasonic | `.rw2` | ⚠ | Preview via exiftool fallback |
+| Format | Extension | Primary Path | Notes |
+|--------|-----------|--------------|-------|
+| Canon RAW | `.cr2`, `.cr3` | ImageIO/Core Image | Depends on macOS camera support |
+| Nikon RAW | `.nef` | ImageIO/Core Image | Depends on macOS camera support |
+| Sony RAW | `.arw` | ImageIO/Core Image | Depends on macOS camera support |
+| Adobe DNG | `.dng` | ImageIO/Core Image | Includes DNG metadata when exposed by the system |
+| Fujifilm | `.raf` | ImageIO/Core Image | Depends on macOS camera support |
+| Olympus | `.orf` | ImageIO/Core Image | Depends on macOS camera support |
+| Pentax | `.pef` | ImageIO/Core Image | Depends on macOS camera support |
+| Samsung | `.srw` | ImageIO/Core Image | Depends on macOS camera support |
+| Panasonic | `.rw2` | ImageIO/Core Image, optional preview fallback | Some variants may need a bundled `exiftool` helper for embedded previews |
 
-**Note on RW2**: Panasonic RW2 files don't have full CGImageSource support on macOS. Photoscope falls back to extracting preview via `exiftool`. Full RW2 support would require external RAW libraries (libRaw, Adobe DNG SDK).
+**Note on RW2**: Some Panasonic RW2 files have limited ImageIO support on macOS. Photoscope can use an `exiftool` preview fallback in builds that provide an allowed executable helper. Full independent RW2 decoding would require an external RAW library such as LibRaw or Adobe DNG SDK.
 
 ## ISO Detection Enhancement
 
@@ -42,8 +42,8 @@ Photoscope now uses a robust fallback chain for ISO detection, checking multiple
    - Nikon: Sensitivity field in maker notes
    - Canon: ISO Speed field in maker notes
    - Sony: ISO Info in maker notes
-   - Currently placeholder implementation; full parsing requires Adobe DNG SDK
-   - Enhanced via exiftool integration for complex formats
+   - Native maker-note parsing is intentionally limited because camera-specific formats vary widely
+   - Optional `exiftool` integration can provide richer metadata in builds that include an allowed helper
 
 ### Usage
 
@@ -220,7 +220,7 @@ The image processing pipeline applies adjustments in this order:
 - **PhotoItem.swift**
   - Added `readISOWithSource()` method with fallback chain
   - Added `loadRAWMetadata()` method for DNG tag extraction
-  - Added `extractNikonISO()` and `extractCanonISO()` placeholders
+  - Added limited Nikon and Canon maker-note ISO extraction helpers
 
 - **RAWMetadata.swift** (new)
   - Defines RAW-specific metadata structure
@@ -262,8 +262,8 @@ The image processing pipeline applies adjustments in this order:
    - Manufacturer-specific white balance multipliers
    - Dual ISO support (Sony, some mirrorless)
 
-3. **AI-Powered Noise Reduction**
-   - ML-based denoise that understands image content
+3. **ML-Assisted Noise Reduction**
+   - Model-assisted denoise that accounts for image content
    - Preserve important details while reducing noise
    - Trained on specific camera models
 

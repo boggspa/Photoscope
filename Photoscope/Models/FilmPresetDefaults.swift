@@ -8,7 +8,7 @@ import Foundation
 
 struct FilmPresetDefaults {
     static let factories: [FilmPreset] = [
-        // MARK: - Original Factory Presets (DO NOT CHANGE EXCEPT ADDING HARDCODED ID)
+        // MARK: - Built-in Factory Presets
         FilmPreset(
             id: UUID(uuidString: "A1B2C3D4-E5F6-4A1B-8C9D-0E1F2A3B4C01")!,
             name: "Kodak Portra 400",

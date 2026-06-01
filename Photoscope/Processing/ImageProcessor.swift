@@ -262,7 +262,7 @@ enum ImageProcessor {
     }
 
     /// Applies circular retouch spots in image space after base/layer compositing.
-    /// This is intentionally non-AI: clone copies pixels from a normalized source offset;
+    /// This is deterministic: clone copies pixels from a normalized source offset;
     /// heal uses a lightweight color-blend approximation to preserve destination luminosity.
     nonisolated static func applyRetouchSpots(_ spots: [RetouchSpot], to image: CIImage) -> CIImage {
         guard !spots.isEmpty else { return image }

@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 
 extension UTType {
     /// Custom document type for Photoscope project files (.photoscope).
-    static let photoscopeProject = UTType(exportedAs: "com.chrisizatt.photoscope.project")
+    static let photoscopeProject = UTType(exportedAs: "io.github.boggspa.photoscope.project")
 }
 
 // MARK: - Project model

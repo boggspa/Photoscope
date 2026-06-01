@@ -838,7 +838,7 @@ struct PhotoItem: Identifiable, Equatable {
             normalized = String(normalized.dropFirst(7)).trimmingCharacters(in: .whitespaces)
         }
 
-        // Replace "f/" with "ƒ/" for professional appearance
+        // Match the aperture notation used elsewhere in the UI.
         normalized = normalized.replacingOccurrences(of: "f/", with: "ƒ/")
 
         // Clean up extra whitespace
@@ -920,8 +920,7 @@ struct PhotoItem: Identifiable, Equatable {
             let isoValue = low | (high << 8)
 
             if commonISOValues.contains(isoValue) {
-                // Additional check: if this looks like a real ISO, it's likely valid
-                // (simple heuristic - may have false positives but reduces spurious matches)
+                // Best-effort heuristic for common ISO values in maker-note data.
                 return isoValue
             }
         }
@@ -1021,7 +1020,7 @@ struct PhotoItem: Identifiable, Equatable {
         for i in 0..<data.count {
             let byteValue = Int(data[i])
             if let isoValue = canonISOEnumToValue[byteValue], isoValue > 0 {
-                // Return first valid match (may have false positives but typically accurate)
+                // Best-effort maker-note match; exact layout varies by camera body.
                 return isoValue
             }
         }

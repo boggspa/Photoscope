@@ -6,7 +6,7 @@
 ```bash
 cd ~/Documents/Photoscope
 xcodebuild -scheme Photoscope -configuration Debug
-# Should show: BUILD SUCCEEDED
+# Confirm the build completes before running manual checks.
 ```
 
 ### 2. Test with Real RAW Files
@@ -444,5 +444,3 @@ When expanding maker note support:
 4. Include firmware version in tests
 5. Consider contributing to exiftool project
 6. Maintain compatibility with current fallback chain
-
-Good luck with testing! 🎯

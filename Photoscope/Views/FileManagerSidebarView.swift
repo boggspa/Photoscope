@@ -414,6 +414,7 @@ struct ImportedFilesView: View {
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         var urls: [URL] = []
+        let urlLock = NSLock()
         let group = DispatchGroup()
         for provider in providers {
             group.enter()
@@ -421,7 +422,9 @@ struct ImportedFilesView: View {
                 defer { group.leave() }
                 if let data = item as? Data,
                    let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    urlLock.lock()
                     urls.append(url)
+                    urlLock.unlock()
                 }
             }
         }
@@ -529,7 +532,6 @@ struct PhotoRowView: View {
     @EnvironmentObject var appState: AppState
     @State private var thumb: NSImage?
     @State private var isGenerating = false
-    @State private var taskId: UUID?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -618,7 +620,6 @@ struct PhotoRowView: View {
                     for: photo.id,
                     type: .thumbnailGeneration
                 )
-                taskId = task.id
 
                 // Update task to processing
                 appState.backgroundTasks.updateProgress(for: task.id, progress: 0.1)

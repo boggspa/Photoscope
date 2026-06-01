@@ -43,7 +43,6 @@ struct RecoverySection: View {
     }
 
     @State private var showAdvanced = false
-    @State private var showClippingHelp = false
 
     var body: some View {
         VStack(spacing: 0) {

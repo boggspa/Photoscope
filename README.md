@@ -54,8 +54,8 @@ Saved projects include security-scoped bookmarks for imported source files when 
 
 ## Repository Notes
 
-- `build/`, Xcode user state, `.DS_Store`, and local assistant/tool state are ignored.
-- Test and implementation notes are included for camera, lens, maker-note, and RAW processing areas.
+- `build/`, Xcode user state, `.DS_Store`, and local tool state are ignored.
+- Internal notes for camera, lens, maker-note, and RAW processing areas live under `docs/internal/`. They describe evolving internals and are not product commitments.
 - No sample photos are included.
 
 ## License

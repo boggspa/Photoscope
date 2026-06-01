@@ -170,7 +170,7 @@ struct TaskCompletedRow: View {
             let task2 = tracker.startTask(for: UUID(), type: .previewGeneration)
             tracker.updateProgress(for: task2.id, progress: 0.8)
 
-            let task3 = tracker.startTask(for: UUID(), type: .cacheWarming)
+            _ = tracker.startTask(for: UUID(), type: .cacheWarming)
 
             // Record some metrics
             tracker.recordCacheHit()

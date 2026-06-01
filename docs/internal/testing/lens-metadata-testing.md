@@ -1,4 +1,4 @@
-# Lens Database Integration Testing Guide
+# Lens Metadata Testing Guide
 
 ## Overview
 
@@ -12,7 +12,7 @@ This guide provides comprehensive testing procedures for the Lens Database Integ
 ```bash
 cd ~/Documents/Photoscope
 xcodebuild -scheme Photoscope -configuration Debug
-# Should show: BUILD SUCCEEDED
+# Confirm the build completes before running manual checks.
 ```
 
 ### 2. Import RAW Files and Check Lens Display
@@ -514,6 +514,4 @@ Each test photo should have known lens specifications documented for reference.
 
 ## Conclusion
 
-This testing guide provides comprehensive coverage of the Lens Database Integration feature. By following these procedures, you can ensure the feature works reliably across different cameras, lenses, and use cases while maintaining app performance and visual consistency.
-
-Happy testing! 🎯
+This guide covers manual verification for lens metadata extraction and display across different cameras, lenses, and edge cases.
