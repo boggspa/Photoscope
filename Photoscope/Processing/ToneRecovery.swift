@@ -8,7 +8,7 @@
 import Foundation
 
 /// Generates tone recovery curves based on sensor characteristics and recovery strength.
-enum ToneRecovery {
+nonisolated enum ToneRecovery {
 
     /// Generate a recovery curve for highlight recovery.
     ///

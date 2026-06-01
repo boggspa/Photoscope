@@ -31,7 +31,7 @@ struct FilmEmulationSection: View {
                     if !isFilmIdentity {
                         // Active indicator dot
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(PhotoscopeTheme.accent)
                             .frame(width: 5, height: 5)
                     }
                     Spacer()
@@ -112,23 +112,30 @@ struct FilmEmulationSection: View {
                     FilmControlSlider(label: "Fade", value: $fx.filmFade, range: 0 ... 1, icon: "sun.haze")
                     FilmControlSlider(label: "Contrast", value: $fx.filmContrast, range: -1 ... 1, icon: "contrast")
                     FilmControlSlider(label: "Warmth", value: $fx.filmWarmth, range: -1 ... 1, icon: "thermometer.sun")
-                    FilmControlSlider(label: "Tint", value: $fx.filmTint, range: -1 ... 1, icon: "drop.fill")
+                    FilmControlSlider(label: "Print Tint", value: $fx.filmTint, range: -1 ... 1, icon: "drop.fill")
                     FilmControlSlider(label: "Saturation", value: $fx.filmSaturation, range: -1 ... 1, icon: "paintpalette")
                     FilmControlSlider(label: "Profile Str", value: $fx.profileIntensity, range: 0 ... 1, icon: "slider.horizontal.3")
 
                     FilmDivider()
 
-                    // Split Toning
-                    Text("Split Toning")
+                    // Emulation Tint
+                    Text("Emulation Tint")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 8)
                         .padding(.top, 6)
                         .padding(.bottom, 1)
-                    
-                    FilmControlSlider(label: "Shadows", value: $fx.splitToneShadows, range: -1 ... 1, icon: "moon.fill")
-                    FilmControlSlider(label: "Highlights", value: $fx.splitToneHighlights, range: -1 ... 1, icon: "sun.max.fill")
+
+                    Text("Film-only shadow/highlight bias; use Color Grading for primary colour splits.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 3)
+
+                    FilmControlSlider(label: "Shadow Bias", value: $fx.splitToneShadows, range: -1 ... 1, icon: "moon.fill")
+                    FilmControlSlider(label: "Highlight Bias", value: $fx.splitToneHighlights, range: -1 ... 1, icon: "sun.max.fill")
                     
                     FilmDivider()
 
@@ -360,7 +367,7 @@ private struct FilmControlSlider: View {
 
 private struct FilmDivider: View {
     var body: some View {
-        Divider().padding(.horizontal, 8).padding(.top, 2)
+        HairlineDivider().padding(.horizontal, 8).padding(.top, 2)
     }
 }
 
@@ -419,11 +426,11 @@ struct SavePresetDialog: View {
                     Spacer()
                 }
                 .padding(8)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(PhotoscopeTheme.panelFillRaised)
                 .cornerRadius(4)
             }
             .padding(8)
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(PhotoscopeTheme.panelFill)
             .cornerRadius(4)
 
             HStack(spacing: 8) {

@@ -12,7 +12,7 @@ import Foundation
 /// - Storing camera-specific color matrices
 /// - Matching photos to applicable profiles
 /// - Persistence in Application Support directory
-struct CameraProfile: Codable, Identifiable, Equatable {
+nonisolated struct CameraProfile: Codable, Identifiable, Equatable {
     let id: UUID
     let cameraMake: String              // "Canon", "Nikon", "Sony", etc.
     let cameraModel: String             // "EOS R5", "Z9", "A7RIII", etc.

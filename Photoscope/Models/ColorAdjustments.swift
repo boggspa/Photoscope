@@ -5,7 +5,7 @@
 
 import Foundation
 
-struct ColorAdjustments: Equatable, Codable {
+nonisolated struct ColorAdjustments: Equatable, Codable {
     var transform:      TransformSettings = TransformSettings()
     var brightness:     Double = 0.0     // -1.0 … 1.0
     var iso:            Int    = 0       //  0 = native; otherwise target ISO (exposure gain)
@@ -73,7 +73,7 @@ fileprivate extension ColorAdjustments {
 }
 
 extension ColorAdjustments {
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         transform = try container.decodeIfPresent(TransformSettings.self, forKey: .transform) ?? TransformSettings()
         brightness = try container.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
@@ -103,7 +103,7 @@ extension ColorAdjustments {
         fx = try container.decodeIfPresent(FXSettings.self, forKey: .fx) ?? FXSettings()
     }
 
-    func encode(to encoder: Encoder) throws {
+    nonisolated func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(transform, forKey: .transform)
         try container.encode(brightness, forKey: .brightness)
@@ -136,7 +136,7 @@ extension ColorAdjustments {
 
 // MARK: - Transform
 
-struct TransformSettings: Equatable, Codable {
+nonisolated struct TransformSettings: Equatable, Codable {
     /// Coarse rotation in 90° steps (e.g. –1 = 90° CCW, +1 = 90° CW).
     var rotationSteps: Int    = 0
     /// Fine-tune angle in degrees, −45 … +45.
@@ -160,12 +160,12 @@ struct TransformSettings: Equatable, Codable {
 // MARK: - Hue vs Hue
 
 /// Adjustments for a single hue band.
-struct HueBand: Equatable, Codable {
+nonisolated struct HueBand: Equatable, Codable {
     var hue: Double = 0   // rotation  -30 … +30 °
     var sat: Double = 0   // saturation -1 … +1
 }
 
-struct HueVsHue: Equatable, Codable {
+nonisolated struct HueVsHue: Equatable, Codable {
     var red:     HueBand = .init()
     var yellow:  HueBand = .init()
     var green:   HueBand = .init()
@@ -181,7 +181,7 @@ struct HueVsHue: Equatable, Codable {
 
 // MARK: - Split Tone
 
-struct SplitToneBandSettings: Equatable, Codable {
+nonisolated struct SplitToneBandSettings: Equatable, Codable {
     var hue: Double
     var saturation: Double
     var luma: Double
@@ -197,7 +197,7 @@ struct SplitToneBandSettings: Equatable, Codable {
     }
 }
 
-struct SplitToneSettings: Equatable, Codable {
+nonisolated struct SplitToneSettings: Equatable, Codable {
     var shadows: SplitToneBandSettings
     var highlights: SplitToneBandSettings
 
@@ -217,13 +217,13 @@ struct SplitToneSettings: Equatable, Codable {
 // MARK: - Curves
 
 /// A single control point on a tone curve (both axes normalised 0–1).
-struct CurvePoint: Equatable, Codable {
+nonisolated struct CurvePoint: Equatable, Codable {
     var x: Double
     var y: Double
 }
 
 /// One channel's tone curve: an ordered list of control points + enabled flag.
-struct CurveChannel: Equatable, Codable {
+nonisolated struct CurveChannel: Equatable, Codable {
     var points:  [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
     var enabled: Bool         = true
 
@@ -236,7 +236,7 @@ struct CurveChannel: Equatable, Codable {
     }
 }
 
-struct CurveAdjustments: Equatable, Codable {
+nonisolated struct CurveAdjustments: Equatable, Codable {
     var master       = CurveChannel()
     var red          = CurveChannel()
     var green        = CurveChannel()
@@ -252,7 +252,7 @@ struct CurveAdjustments: Equatable, Codable {
 
 // MARK: - FX
 
-struct FXSettings: Equatable, Codable {
+nonisolated struct FXSettings: Equatable, Codable {
     var blurRadius:          Double = 0      //  0 … 20 px
     var sharpenAmount:       Double = 0      //  0 … 2
     var bloomIntensity:      Double = 0      //  0 … 1
@@ -357,7 +357,7 @@ struct FXSettings: Equatable, Codable {
         case filmTonePreset
     }
 
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             blurRadius: try container.decodeIfPresent(Double.self, forKey: .blurRadius) ?? 0,

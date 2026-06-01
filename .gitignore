@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Xcode user state and local build output
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+*.xccheckout
+*.xcscmblueprint
+
+# Swift Package Manager local build output
+.build/
+.swiftpm/
+
+# Local editor/tool state
+.claude/
+.vscode/
+.idea/
+
+# Local session notes
+SESSION_SUMMARY.md

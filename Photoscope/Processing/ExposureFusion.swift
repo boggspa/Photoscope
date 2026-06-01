@@ -49,7 +49,7 @@ enum ExposureFusion {
     ///   - jpegHistogram: Pre-computed histogram from ScopeAnalyzer
     ///
     /// - Returns: ExposureFusionAnalysis comparing the two versions
-    static func compare(
+    nonisolated static func compare(
         rawImage: CIImage,
         jpegImage: CGImage,
         rawHistogram: HistogramData? = nil,
@@ -98,12 +98,12 @@ enum ExposureFusion {
     // MARK: - Private Analysis Methods
 
     /// Quickly compute histogram from CGImage for comparison.
-    private static func computeQuickHistogram(_ image: CGImage) -> HistogramData {
+    nonisolated private static func computeQuickHistogram(_ image: CGImage) -> HistogramData {
         return ScopeAnalyzer.analyze(CIImage(cgImage: image)).histogram
     }
 
     /// Compare how well each version preserves highlight detail.
-    private static func compareHighlightPreservation(
+    nonisolated private static func compareHighlightPreservation(
         _ rawHist: HistogramData,
         _ jpegHist: HistogramData
     ) -> String {
@@ -132,7 +132,7 @@ enum ExposureFusion {
     }
 
     /// Compare how well each version preserves shadow detail.
-    private static func compareShadowPreservation(
+    nonisolated private static func compareShadowPreservation(
         _ rawHist: HistogramData,
         _ jpegHist: HistogramData
     ) -> String {
@@ -160,7 +160,7 @@ enum ExposureFusion {
     }
 
     /// Determine which version has better overall exposure.
-    private static func determineBetterExposure(
+    nonisolated private static func determineBetterExposure(
         rawHist: HistogramData,
         jpegHist: HistogramData,
         highlightPreservation: String,
@@ -194,7 +194,7 @@ enum ExposureFusion {
     }
 
     /// Suggest recovery amounts based on exposure comparison.
-    private static func suggestRecoveryAmounts(
+    nonisolated private static func suggestRecoveryAmounts(
         rawHist: HistogramData,
         jpegHist: HistogramData,
         highlightPreservation: String,
@@ -232,7 +232,7 @@ enum ExposureFusion {
     }
 
     /// Generate a user-friendly analysis message.
-    private static func generateAnalysisMessage(
+    nonisolated private static func generateAnalysisMessage(
         betterExposure: String,
         highlightPreservation: String,
         shadowPreservation: String,
@@ -281,7 +281,7 @@ enum ExposureFusion {
     }
 
     /// Calculate mean brightness from histogram (0.0…1.0).
-    private static func calculateMeanBrightness(_ histogram: HistogramData) -> Float {
+    nonisolated private static func calculateMeanBrightness(_ histogram: HistogramData) -> Float {
         var sum: Float = 0
         var count: Float = 0
 

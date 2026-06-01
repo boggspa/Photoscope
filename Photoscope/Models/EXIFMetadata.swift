@@ -72,7 +72,7 @@ struct DetectedFace: Codable, Equatable, Identifiable {
     var userLabel: String = ""         // User can label: "John", "Sarah", etc.
     var detectionDate: Date = Date()
 
-    init(boundingBox: CGRect, confidence: Float, userLabel: String = "") {
+    nonisolated init(boundingBox: CGRect, confidence: Float, userLabel: String = "") {
         self.id = UUID()
         self.boundingBox = boundingBox
         self.confidence = confidence
@@ -88,7 +88,7 @@ struct DetectedPlace: Codable, Equatable, Identifiable {
     var confidence: Float             // 0.0-1.0
     var detectionDate: Date = Date()
 
-    init(sceneType: String, confidence: Float) {
+    nonisolated init(sceneType: String, confidence: Float) {
         self.id = UUID()
         self.sceneType = sceneType
         self.confidence = confidence
@@ -117,7 +117,7 @@ struct EXIFMetadata: Codable, Equatable {
 
     /// Convert editable metadata to EXIF dictionary for export
     /// Only includes fields that can be stored in standard EXIF/IPTC
-    func asExifDict() -> [String: Any] {
+    nonisolated func asExifDict() -> [String: Any] {
         var dict: [String: Any] = [:]
         var tiffDict: [String: Any] = [:]
 
@@ -163,7 +163,7 @@ struct EXIFMetadata: Codable, Equatable {
     }
 
     /// Convert to IPTC keyword array for formats that support it
-    func asKeywordArray() -> [String] {
+    nonisolated func asKeywordArray() -> [String] {
         return editableMetadata.keywords
     }
 }

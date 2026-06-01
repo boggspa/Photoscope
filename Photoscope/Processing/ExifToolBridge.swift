@@ -17,7 +17,7 @@ import ImageIO
 
 typealias RawMetadataDictionary = [String: Any]
 
-enum ExifToolBridge {
+nonisolated enum ExifToolBridge {
 
     private static let searchPaths = [
         "/opt/homebrew/bin/exiftool",  // Apple Silicon Homebrew

@@ -10,7 +10,7 @@ import os.log
 struct MetadataEditorView: View {
     @EnvironmentObject var appState: AppState
     @State private var isDetecting = false
-    @State private var detectionError: String?
+    @State private var statusMessage: MetadataEditorStatus?
     @State private var showSaveTemplateDialog = false
     @State private var templateName = ""
     @State private var templates = MetadataTemplateManager.shared.sortedByUsage
@@ -54,7 +54,7 @@ struct MetadataEditorView: View {
 
                 // Template picker if templates exist
                 if !templates.isEmpty {
-                    Divider()
+                    HairlineDivider()
                     HStack(spacing: 8) {
                         Text("Templates:")
                             .font(.system(size: 10))
@@ -83,16 +83,25 @@ struct MetadataEditorView: View {
                             .font(.system(size: 10))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
+                            .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(PhotoscopeTheme.textSecondary)
                         Spacer()
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                 }
             }
-            .background(Color(nsColor: .controlBackgroundColor))
-            .border(Color(nsColor: .separatorColor), width: 1)
+            .background(PhotoscopeTheme.headerFill)
+            .overlay(HairlineDivider(), alignment: .bottom)
+
+            if let statusMessage {
+                MetadataEditorStatusCapsule(status: statusMessage)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
 
             // ── Content ──────────────────────────────────────────────────────
             ScrollView {
@@ -100,7 +109,7 @@ struct MetadataEditorView: View {
                     // Camera Capture Info (read-only)
                     CameraInfoSection(metadata: appState.metadataBinding.wrappedValue.cameraInfo)
 
-                    Divider()
+                    HairlineDivider()
 
                     // Editable Fields
                     VStack(alignment: .leading, spacing: 10) {
@@ -122,8 +131,11 @@ struct MetadataEditorView: View {
                                     appState.metadataBinding.wrappedValue = metadata
                                 }
                             ))
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.plain)
                             .font(.system(size: 11))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                         }
 
                         // Description
@@ -141,7 +153,9 @@ struct MetadataEditorView: View {
                             ))
                             .frame(minHeight: 60)
                             .font(.system(size: 11))
-                            .border(Color(nsColor: .separatorColor), width: 1)
+                            .scrollContentBackground(.hidden)
+                            .padding(6)
+                            .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                         }
 
                         // Artist
@@ -157,8 +171,11 @@ struct MetadataEditorView: View {
                                     appState.metadataBinding.wrappedValue = metadata
                                 }
                             ))
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.plain)
                             .font(.system(size: 11))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                         }
 
                         // Copyright
@@ -174,8 +191,11 @@ struct MetadataEditorView: View {
                                     appState.metadataBinding.wrappedValue = metadata
                                 }
                             ))
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.plain)
                             .font(.system(size: 11))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                         }
                     }
                     .padding(.horizontal, 4)
@@ -183,7 +203,7 @@ struct MetadataEditorView: View {
                         appState.loadMetadataForCurrentPhoto()
                     }
 
-                    Divider()
+                    HairlineDivider()
 
                     // Keywords
                     VStack(alignment: .leading, spacing: 8) {
@@ -202,7 +222,10 @@ struct MetadataEditorView: View {
                                     Image(systemName: "wand.and.stars")
                                         .font(.system(size: 9))
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(PhotoscopeTheme.textSecondary)
+                                .padding(6)
+                                .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                                 .help("Suggest keywords from detected content")
                             }
                         }
@@ -219,7 +242,7 @@ struct MetadataEditorView: View {
                     }
                     .padding(.horizontal, 4)
 
-                    Divider()
+                    HairlineDivider()
 
                     // Location
                     LocationEditorView(location: Binding(
@@ -231,7 +254,7 @@ struct MetadataEditorView: View {
                         }
                     ))
 
-                    Divider()
+                    HairlineDivider()
 
                     // Detection Results
                     if !appState.metadataBinding.wrappedValue.detectedPeople.isEmpty ||
@@ -251,17 +274,6 @@ struct MetadataEditorView: View {
                             if !appState.metadataBinding.wrappedValue.detectedPlaces.isEmpty {
                                 DetectedPlacesSection(places: appState.metadataBinding.wrappedValue.detectedPlaces)
                             }
-                        }
-                        .padding(.horizontal, 4)
-                    }
-
-                    if let error = detectionError {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.circle")
-                                .foregroundStyle(.red)
-                            Text(error)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.red)
                         }
                         .padding(.horizontal, 4)
                     }
@@ -305,23 +317,31 @@ struct MetadataEditorView: View {
 
     // MARK: - Template Management
 
+    @MainActor
     private func saveCurrentAsTemplate(name: String) {
-        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmedName.isEmpty else {
+            showStatus("Enter a template name to save.", style: .warning)
+            return
+        }
+
         let metadata = appState.metadataBinding.wrappedValue
 
         // Auto-populate camera model from current photo
         let cameraModel = MetadataTemplateManager.normalizeCameraModel(metadata.cameraInfo.model)
 
         let template = MetadataTemplate(
-            name: name.trimmingCharacters(in: .whitespaces),
+            name: trimmedName,
             description: "",
             templateData: metadata.editableMetadata,
             cameraModel: cameraModel
         )
         MetadataTemplateManager.shared.saveTemplate(template)
         templates = MetadataTemplateManager.shared.sortedByUsage
+        showStatus("Saved template \"\(trimmedName)\".", style: .success)
     }
 
+    @MainActor
     private func applyTemplate(_ template: MetadataTemplate) {
         let currentMetadata = appState.metadataBinding.wrappedValue
         var proposedMetadata = currentMetadata
@@ -333,11 +353,16 @@ struct MetadataEditorView: View {
             to: proposedMetadata.editableMetadata
         )
 
+        if diff.changes.isEmpty {
+            showStatus("Template \"\(template.name)\" has no changes for this photo.", style: .info)
+        }
+
         pendingTemplateToDiff = template
         currentDiff = diff
         showDiffDialog = true
     }
 
+    @MainActor
     private func confirmApplyTemplate(_ template: MetadataTemplate) {
         var metadata = appState.metadataBinding.wrappedValue
         template.apply(to: &metadata, mergeKeywords: true)
@@ -347,6 +372,7 @@ struct MetadataEditorView: View {
         showDiffDialog = false
         pendingTemplateToDiff = nil
         currentDiff = nil
+        showStatus("Applied template \"\(template.name)\".", style: .success)
     }
 
     // MARK: - Detection
@@ -354,12 +380,16 @@ struct MetadataEditorView: View {
     private func runDetection() async {
         guard let photo = appState.selectedPhoto,
               let cgImage = photo.loadFullResolution() else {
-            detectionError = "Could not load image"
+            await MainActor.run {
+                showStatus("Could not load image for detection.", style: .error)
+            }
             return
         }
 
-        isDetecting = true
-        detectionError = nil
+        await MainActor.run {
+            isDetecting = true
+            statusMessage = nil
+        }
 
         do {
             let (people, places) = try await MetadataDetector.shared.detectMetadata(in: cgImage)
@@ -371,12 +401,110 @@ struct MetadataEditorView: View {
                 metadata.mlDetectionEnabled = true
                 appState.metadataBinding.wrappedValue = metadata
                 isDetecting = false
+                showStatus(detectionSummary(people: people.count, places: places.count), style: .success)
             }
         } catch {
             await MainActor.run {
-                detectionError = error.localizedDescription
                 isDetecting = false
+                showStatus("Detection failed: \(error.localizedDescription)", style: .error)
             }
+        }
+    }
+
+    @MainActor
+    private func showStatus(_ message: String, style: MetadataEditorStatus.Style) {
+        let status = MetadataEditorStatus(message: message, style: style)
+        withAnimation(.easeInOut(duration: 0.16)) {
+            statusMessage = status
+        }
+
+        Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            await MainActor.run {
+                guard statusMessage?.id == status.id else { return }
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    statusMessage = nil
+                }
+            }
+        }
+    }
+
+    private func detectionSummary(people: Int, places: Int) -> String {
+        if people == 0 && places == 0 {
+            return "Detection complete. No people or scenes found."
+        }
+
+        var parts: [String] = []
+        if people == 1 {
+            parts.append("1 person")
+        } else if people > 1 {
+            parts.append("\(people) people")
+        }
+
+        if places == 1 {
+            parts.append("1 scene")
+        } else if places > 1 {
+            parts.append("\(places) scenes")
+        }
+
+        return "Detection complete: \(parts.joined(separator: ", "))."
+    }
+}
+
+private struct MetadataEditorStatus: Identifiable, Equatable {
+    enum Style: Equatable {
+        case success
+        case warning
+        case error
+        case info
+    }
+
+    let id = UUID()
+    let message: String
+    let style: Style
+}
+
+private struct MetadataEditorStatusCapsule: View {
+    let status: MetadataEditorStatus
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: iconName)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(status.message)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                .fill(tint.opacity(0.12))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                .stroke(tint.opacity(0.28), lineWidth: 0.7)
+        )
+    }
+
+    private var iconName: String {
+        switch status.style {
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "exclamationmark.circle.fill"
+        case .info: return "info.circle.fill"
+        }
+    }
+
+    private var tint: Color {
+        switch status.style {
+        case .success: return .green
+        case .warning: return .orange
+        case .error: return .red
+        case .info: return PhotoscopeTheme.accent
         }
     }
 }
@@ -486,8 +614,7 @@ struct CameraInfoSection: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .cornerRadius(4)
+            .proCard(cornerRadius: PhotoscopeTheme.cardCorner)
         }
     }
 }
@@ -520,8 +647,14 @@ struct KeywordTagView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Color.blue.opacity(0.2))
-                        .cornerRadius(4)
+                        .background(
+                            RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                                .fill(PhotoscopeTheme.accent.opacity(0.16))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                                .stroke(PhotoscopeTheme.accent.opacity(0.30), lineWidth: 0.7)
+                        )
                     }
                 }
             }
@@ -529,8 +662,11 @@ struct KeywordTagView: View {
             // Add new keyword
             HStack(spacing: 6) {
                 TextField("Add keyword...", text: $newKeyword)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 10))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
 
                 Button {
                     if !newKeyword.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -541,7 +677,7 @@ struct KeywordTagView: View {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.blue)
+                .foregroundStyle(PhotoscopeTheme.accent)
                 .disabled(newKeyword.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -569,7 +705,10 @@ struct LocationEditorView: View {
                     Image(systemName: "location.magnifyingglass")
                         .font(.system(size: 10))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .foregroundStyle(PhotoscopeTheme.textSecondary)
+                .padding(6)
+                .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                 .disabled(!hasValidCoordinates || isGeocoding)
                 .help("Look up address from coordinates")
             }
@@ -586,8 +725,11 @@ struct LocationEditorView: View {
                         get: { location.latitude ?? 0 },
                         set: { location.latitude = $0 }
                     ), format: .number)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 10))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                 }
 
                 HStack(spacing: 8) {
@@ -600,8 +742,11 @@ struct LocationEditorView: View {
                         get: { location.longitude ?? 0 },
                         set: { location.longitude = $0 }
                     ), format: .number)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 10))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                 }
 
                 HStack(spacing: 8) {
@@ -614,8 +759,11 @@ struct LocationEditorView: View {
                         get: { location.altitude ?? 0 },
                         set: { location.altitude = $0 }
                     ), format: .number)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 10))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                 }
 
                 // Geocoded address display
@@ -632,8 +780,14 @@ struct LocationEditorView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color.blue.opacity(0.05))
-                    .cornerRadius(4)
+                    .background(
+                        RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                            .fill(PhotoscopeTheme.accent.opacity(0.08))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                            .stroke(PhotoscopeTheme.accent.opacity(0.18), lineWidth: 0.7)
+                    )
                 }
 
                 if let error = geocodeError {
@@ -725,6 +879,7 @@ struct LocationEditorView: View {
 // MARK: - Keyword Suggestion (auto-tagging)
 
 extension MetadataEditorView {
+    @MainActor
     private func autoTagKeywords() {
         let currentMetadata = appState.metadataBinding.wrappedValue
         let detectedPlaces = currentMetadata.detectedPlaces
@@ -742,6 +897,14 @@ extension MetadataEditorView {
 
         updatedMetadata.editableMetadata.keywords.append(contentsOf: newKeywords)
         appState.metadataBinding.wrappedValue = updatedMetadata
+
+        if newKeywords.isEmpty {
+            showStatus("No new keyword suggestions to add.", style: .info)
+        } else if newKeywords.count == 1 {
+            showStatus("Added 1 keyword suggestion.", style: .success)
+        } else {
+            showStatus("Added \(newKeywords.count) keyword suggestions.", style: .success)
+        }
     }
 }
 
@@ -766,8 +929,11 @@ struct DetectedPeopleSection: View {
                         VStack(alignment: .leading, spacing: 4) {
                             // Editable name label
                             TextField("Person name", text: $face.userLabel)
-                                .textFieldStyle(.roundedBorder)
+                                .textFieldStyle(.plain)
                                 .font(.system(size: 10))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
                                 .placeholder(when: face.userLabel.isEmpty) {
                                     Text("Unlabeled person")
                                         .foregroundStyle(.secondary)
@@ -782,8 +948,7 @@ struct DetectedPeopleSection: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .cornerRadius(4)
+                    .proCard(cornerRadius: PhotoscopeTheme.cardCorner)
                 }
             }
         }
@@ -830,8 +995,7 @@ struct DetectedPlacesSection: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .cornerRadius(4)
+                    .proCard(cornerRadius: PhotoscopeTheme.cardCorner)
                 }
             }
         }
@@ -865,23 +1029,38 @@ struct SaveTemplateDialog: View {
                 .font(.system(size: 14, weight: .semibold))
 
             TextField("Template name", text: $templateName)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
                 .font(.system(size: 11))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
 
             HStack(spacing: 8) {
                 Button("Cancel") {
                     onCancel()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .foregroundStyle(PhotoscopeTheme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
 
                 Button("Save") {
                     onSave(templateName)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.white.opacity(0.95))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                        .fill(PhotoscopeTheme.accent.opacity(0.82))
+                )
                 .disabled(templateName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(16)
+        .background(PhotoscopeTheme.panelFill.opacity(0.94))
     }
 }
 
@@ -907,14 +1086,16 @@ struct MetadataDiffDialog: View {
                         .font(.system(size: 10))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.15))
-                        .cornerRadius(3)
+                        .background(
+                            RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                                .fill(PhotoscopeTheme.accent.opacity(0.14))
+                        )
                 }
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
 
-            Divider()
+            HairlineDivider()
 
             // Changes list
             ScrollView {
@@ -962,33 +1143,44 @@ struct MetadataDiffDialog: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
-                            .background(Color(nsColor: .controlBackgroundColor))
-                            .cornerRadius(4)
+                            .proCard(cornerRadius: PhotoscopeTheme.cardCorner)
                         }
                     }
                 }
                 .padding(8)
             }
 
-            Divider()
+            HairlineDivider()
 
             // Buttons
             HStack(spacing: 8) {
                 Button("Cancel") {
                     onCancel()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .foregroundStyle(PhotoscopeTheme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
 
                 Spacer()
 
                 Button("Apply") {
                     onApply()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.white.opacity(0.95))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: PhotoscopeTheme.controlCorner, style: .continuous)
+                        .fill(PhotoscopeTheme.accent.opacity(0.82))
+                )
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 12)
         }
+        .background(PhotoscopeTheme.panelFill.opacity(0.94))
     }
 
     private func changeTypeIcon(_ type: FieldChange.ChangeType) -> String {

@@ -11,14 +11,14 @@ import Foundation
 
 // MARK: - Data types
 
-struct HistogramData {
+nonisolated struct HistogramData {
     var red:   [Float] = .init(repeating: 0, count: 256)
     var green: [Float] = .init(repeating: 0, count: 256)
     var blue:  [Float] = .init(repeating: 0, count: 256)
     var luma:  [Float] = .init(repeating: 0, count: 256)
 }
 
-struct RGBParadeData {
+nonisolated struct RGBParadeData {
     struct Column { var min, max, avg: Float }
     var red:   [Column] = []
     var green: [Column] = []
@@ -26,11 +26,11 @@ struct RGBParadeData {
     var count: Int = 256
 }
 
-struct VectorscopeData {
+nonisolated struct VectorscopeData {
     var points: [(cb: Float, cr: Float)] = []
 }
 
-struct ScopeData {
+nonisolated struct ScopeData {
     var histogram:   HistogramData
     var rgbParade:   RGBParadeData
     var vectorscope: VectorscopeData
@@ -50,7 +50,7 @@ enum ScopeAnalyzer {
     ///   - isRaw: Whether the source is a RAW file
     ///
     /// - Returns: ScopeData containing histogram, parade, vectorscope, and optional exposure analysis
-    static func analyze(
+    nonisolated static func analyze(
         _ source: CIImage,
         rawMetadata: RAWMetadata? = nil,
         isRaw: Bool = false
@@ -155,7 +155,7 @@ enum ScopeAnalyzer {
         )
     }
 
-    private static func empty() -> ScopeData {
+    nonisolated private static func empty() -> ScopeData {
         ScopeData(
             histogram: HistogramData(),
             rgbParade: RGBParadeData(),

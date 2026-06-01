@@ -7,7 +7,7 @@ import Foundation
 import AppKit
 
 /// Manages on-disk caching of image thumbnails and previews
-class ImageCacheManager {
+nonisolated class ImageCacheManager {
     static let shared = ImageCacheManager()
 
     private let fileManager = FileManager.default

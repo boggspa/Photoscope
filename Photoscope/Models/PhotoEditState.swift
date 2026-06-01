@@ -6,6 +6,113 @@
 //
 
 import Foundation
+import CoreGraphics
+
+enum RetouchMode: String, Codable, Equatable {
+    case heal
+    case clone
+}
+
+struct RetouchPoint: Codable, Equatable {
+    var x: Double = 0
+    var y: Double = 0
+
+    init(x: Double = 0, y: Double = 0) {
+        self.x = x
+        self.y = y
+    }
+}
+
+struct RetouchOffset: Codable, Equatable {
+    var dx: Double = 0
+    var dy: Double = 0
+
+    init(dx: Double = 0, dy: Double = 0) {
+        self.dx = dx
+        self.dy = dy
+    }
+}
+
+struct RetouchSpot: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    /// Normalized destination point in image space, where (0, 0) is the lower-left.
+    var destination: RetouchPoint = RetouchPoint()
+    /// Normalized radius relative to the smaller image dimension.
+    var radius: Double = 0.02
+    /// Feather as a fraction of radius, clamped by the renderer to 0...1.
+    var feather: Double = 0.5
+    /// Normalized source offset from destination, using image width/height.
+    var sourceOffset: RetouchOffset = RetouchOffset()
+    var mode: RetouchMode = .heal
+    var opacity: Double = 1
+
+    init(
+        id: UUID = UUID(),
+        destination: RetouchPoint = RetouchPoint(),
+        radius: Double = 0.02,
+        feather: Double = 0.5,
+        sourceOffset: RetouchOffset = RetouchOffset(),
+        mode: RetouchMode = .heal,
+        opacity: Double = 1
+    ) {
+        self.id = id
+        self.destination = destination
+        self.radius = radius
+        self.feather = feather
+        self.sourceOffset = sourceOffset
+        self.mode = mode
+        self.opacity = opacity
+    }
+}
+
+struct EditSnapshot: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var createdAt: Date = Date()
+    var colorAdjustments: ColorAdjustments = ColorAdjustments()
+    var correctionLayers: [CorrectionLayer] = []
+    var retouchSpots: [RetouchSpot] = []
+    var selectedLayerID: UUID? = nil
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        createdAt: Date = Date(),
+        colorAdjustments: ColorAdjustments = ColorAdjustments(),
+        correctionLayers: [CorrectionLayer] = [],
+        retouchSpots: [RetouchSpot] = [],
+        selectedLayerID: UUID? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+        self.colorAdjustments = colorAdjustments
+        self.correctionLayers = correctionLayers
+        self.retouchSpots = retouchSpots
+        self.selectedLayerID = selectedLayerID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case createdAt
+        case colorAdjustments
+        case correctionLayers
+        case retouchSpots
+        case selectedLayerID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decode(String.self, forKey: .name)
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        colorAdjustments = try container.decodeIfPresent(ColorAdjustments.self, forKey: .colorAdjustments) ?? ColorAdjustments()
+        correctionLayers = try container.decodeIfPresent([CorrectionLayer].self, forKey: .correctionLayers) ?? []
+        retouchSpots = try container.decodeIfPresent([RetouchSpot].self, forKey: .retouchSpots) ?? []
+        selectedLayerID = try container.decodeIfPresent(UUID.self, forKey: .selectedLayerID)
+    }
+}
 
 struct RawCaptureState: Codable, Equatable {
     var decodeMode: RawDecodeMode = .notRaw
@@ -64,7 +171,9 @@ struct RawCaptureState: Codable, Equatable {
 struct PhotoEditState: Codable {
     var colorAdjustments: ColorAdjustments  = ColorAdjustments()
     var correctionLayers: [CorrectionLayer] = []
+    var retouchSpots: [RetouchSpot]         = []
     var selectedLayerID:  UUID?             = nil
+    var snapshots: [EditSnapshot]           = []
 
     // Metadata
     var exifMetadata: EXIFMetadata = EXIFMetadata()
@@ -75,13 +184,17 @@ struct PhotoEditState: Codable {
     init(
         colorAdjustments: ColorAdjustments = ColorAdjustments(),
         correctionLayers: [CorrectionLayer] = [],
+        retouchSpots: [RetouchSpot] = [],
         selectedLayerID: UUID? = nil,
+        snapshots: [EditSnapshot] = [],
         exifMetadata: EXIFMetadata = EXIFMetadata(),
         rawCapture: RawCaptureState = RawCaptureState()
     ) {
         self.colorAdjustments = colorAdjustments
         self.correctionLayers = correctionLayers
+        self.retouchSpots = retouchSpots
         self.selectedLayerID = selectedLayerID
+        self.snapshots = snapshots
         self.exifMetadata = exifMetadata
         self.rawCapture = rawCapture
     }
@@ -89,7 +202,9 @@ struct PhotoEditState: Codable {
     private enum CodingKeys: String, CodingKey {
         case colorAdjustments
         case correctionLayers
+        case retouchSpots
         case selectedLayerID
+        case snapshots
         case exifMetadata
         case rawCapture
     }
@@ -98,13 +213,15 @@ struct PhotoEditState: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         colorAdjustments = try container.decodeIfPresent(ColorAdjustments.self, forKey: .colorAdjustments) ?? ColorAdjustments()
         correctionLayers = try container.decodeIfPresent([CorrectionLayer].self, forKey: .correctionLayers) ?? []
+        retouchSpots = try container.decodeIfPresent([RetouchSpot].self, forKey: .retouchSpots) ?? []
         selectedLayerID = try container.decodeIfPresent(UUID.self, forKey: .selectedLayerID)
+        snapshots = try container.decodeIfPresent([EditSnapshot].self, forKey: .snapshots) ?? []
         exifMetadata = try container.decodeIfPresent(EXIFMetadata.self, forKey: .exifMetadata) ?? EXIFMetadata()
         rawCapture = try container.decodeIfPresent(RawCaptureState.self, forKey: .rawCapture) ?? RawCaptureState()
     }
 
     var hasVisualEdits: Bool {
-        !correctionLayers.isEmpty || colorAdjustments.hasVisualEdits(relativeTo: rawCapture)
+        !correctionLayers.isEmpty || !retouchSpots.isEmpty || colorAdjustments.hasVisualEdits(relativeTo: rawCapture)
     }
 }
 

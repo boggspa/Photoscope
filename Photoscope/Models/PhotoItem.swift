@@ -17,11 +17,11 @@ enum RawDecodeMode: String, Codable, Equatable {
     case nonRaw
     case failed
 
-    var isRawSensorData: Bool {
+    nonisolated var isRawSensorData: Bool {
         self == .rawFilter || self == .rawCGImage
     }
 
-    var label: String {
+    nonisolated var label: String {
         switch self {
         case .notRaw: return "Photo"
         case .rawFilter: return "RAW (CIRAWFilter)"
@@ -37,13 +37,25 @@ struct PhotoItem: Identifiable, Equatable {
     let id: UUID
     let url: URL
     let metadata: ImageMetadata
+    let isVirtualCopy: Bool
 
+    var rating: Int
+    var isFlagged: Bool
+    var isRejected: Bool
+    var colorLabel: PhotoColorLabel
     var cachedThumbnail: NSImage?
     var cachedPreview: NSImage?
 
-    var displayName: String { url.lastPathComponent }
+    nonisolated var displayName: String {
+        guard isVirtualCopy else { return url.lastPathComponent }
 
-    var isRAW: Bool {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension
+        if ext.isEmpty { return "\(stem) (Virtual Copy)" }
+        return "\(stem) (Virtual Copy).\(ext)"
+    }
+
+    nonisolated var isRAW: Bool {
         ["rw2", "nef", "arw", "cr2", "cr3", "dng", "raf", "orf", "pef", "srw"]
             .contains(url.pathExtension.lowercased())
     }
@@ -56,7 +68,7 @@ struct PhotoItem: Identifiable, Equatable {
     /// - photo.raw + photo.jpg (generic)
     ///
     /// - Returns: URL of JPEG sidecar if found, nil otherwise
-    func findExposureSidecar() -> URL? {
+    nonisolated func findExposureSidecar() -> URL? {
         guard isRAW else { return nil }
 
         let directory = url.deletingLastPathComponent()
@@ -81,12 +93,22 @@ struct PhotoItem: Identifiable, Equatable {
 
     /// Create a PhotoItem from a file URL
     init(url: URL) {
+        self.init(url: url, id: UUID(), isVirtualCopy: false)
+    }
+
+    /// Create a PhotoItem from a file URL with a stable library identity.
+    init(url: URL, id: UUID, isVirtualCopy: Bool = false) {
         self.url = url
-        self.id = UUID()
+        self.id = id
+        self.isVirtualCopy = isVirtualCopy
 
         // Extract metadata synchronously
         let metadata = Self.extractMetadata(from: url, id: self.id)
         self.metadata = metadata
+        self.rating = 0
+        self.isFlagged = false
+        self.isRejected = false
+        self.colorLabel = .none
         self.cachedThumbnail = nil
         self.cachedPreview = nil
     }
@@ -96,12 +118,42 @@ struct PhotoItem: Identifiable, Equatable {
         self.id = metadata.id
         self.url = metadata.fileURL
         self.metadata = metadata
+        self.isVirtualCopy = false
+        self.rating = 0
+        self.isFlagged = false
+        self.isRejected = false
+        self.colorLabel = .none
+        self.cachedThumbnail = nil
+        self.cachedPreview = nil
+    }
+
+    /// Create a virtual copy that points at the same source file with a distinct library identity.
+    init(virtualCopyOf original: PhotoItem, id: UUID = UUID()) {
+        self.id = id
+        self.url = original.url
+        self.metadata = ImageMetadata(
+            id: id,
+            filename: original.metadata.filename,
+            fileURL: original.metadata.fileURL,
+            fileSize: original.metadata.fileSize,
+            createdDate: original.metadata.createdDate,
+            modifiedDate: original.metadata.modifiedDate,
+            dimensions: original.metadata.dimensions,
+            colorSpace: original.metadata.colorSpace,
+            isRAW: original.metadata.isRAW,
+            adjustmentsApplied: original.metadata.adjustmentsApplied
+        )
+        self.isVirtualCopy = true
+        self.rating = 0
+        self.isFlagged = false
+        self.isRejected = false
+        self.colorLabel = .none
         self.cachedThumbnail = nil
         self.cachedPreview = nil
     }
 
     /// Extract metadata from a file
-    private static func extractMetadata(from fileURL: URL, id: UUID) -> ImageMetadata {
+    nonisolated private static func extractMetadata(from fileURL: URL, id: UUID) -> ImageMetadata {
         let fileAttrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         let fileSize = fileAttrs?[.size] as? Int64 ?? 0
         let createdDate = (fileAttrs?[.creationDate] as? Date) ?? Date()
@@ -128,7 +180,7 @@ struct PhotoItem: Identifiable, Equatable {
     }
 
     /// Extract dimensions and color space from image
-    private static func extractImageDimensions(from fileURL: URL) -> (CGFloat, CGFloat, String) {
+    nonisolated private static func extractImageDimensions(from fileURL: URL) -> (CGFloat, CGFloat, String) {
         let opts: [CFString: Any] = [
             kCGImageSourceShouldCache: false
         ]
@@ -155,17 +207,17 @@ struct PhotoItem: Identifiable, Equatable {
     ///
     /// For RAW files, this uses CIRAWFilter to get extended dynamic range (EDR) data
     /// in linear space, which is essential for proper highlight recovery and ISO adjustments.
-    func loadFullResolutionCIImage() -> CIImage? {
+    nonisolated func loadFullResolutionCIImage() -> CIImage? {
         return loadFullResolutionCIImageWithMode().image
     }
 
     /// Load the full resolution image as a CIImage and report decode mode.
-    func loadFullResolutionCIImageWithDecodeMode() -> (image: CIImage?, decodeMode: RawDecodeMode) {
+    nonisolated func loadFullResolutionCIImageWithDecodeMode() -> (image: CIImage?, decodeMode: RawDecodeMode) {
         loadFullResolutionCIImageWithMode()
     }
 
     /// Load the full resolution image as a CIImage and report decode mode.
-    func loadFullResolutionCIImageWithMode() -> (image: CIImage?, decodeMode: RawDecodeMode) {
+    nonisolated func loadFullResolutionCIImageWithMode() -> (image: CIImage?, decodeMode: RawDecodeMode) {
         if isRAW {
             // CIRAWFilter is the modern way to handle RAW files on macOS.
             // It provides access to the raw sensor data with full dynamic range.
@@ -191,12 +243,12 @@ struct PhotoItem: Identifiable, Equatable {
     }
 
     /// Load the full resolution image (on-demand)
-    func loadFullResolution() -> CGImage? {
+    nonisolated func loadFullResolution() -> CGImage? {
         return loadFullResolutionWithMode().image
     }
 
     /// Load the full resolution image (on-demand) and report decode mode.
-    func loadFullResolutionWithMode() -> (image: CGImage?, decodeMode: RawDecodeMode) {
+    nonisolated func loadFullResolutionWithMode() -> (image: CGImage?, decodeMode: RawDecodeMode) {
         if isRAW {
             let rawDecode = loadFullResolutionRawCGImageWithMode()
             if let _ = rawDecode.image {
@@ -207,7 +259,7 @@ struct PhotoItem: Identifiable, Equatable {
         return loadStandardImageWithMode(isRawCandidate: isRAW)
     }
 
-    private func loadStandardImageWithMode(isRawCandidate: Bool) -> (image: CGImage?, decodeMode: RawDecodeMode) {
+    nonisolated private func loadStandardImageWithMode(isRawCandidate: Bool) -> (image: CGImage?, decodeMode: RawDecodeMode) {
         // CGImageSource handles most RAW formats natively on macOS
         // We ensure float support is enabled to preserve as much range as possible
 
@@ -232,7 +284,7 @@ struct PhotoItem: Identifiable, Equatable {
     }
 
     /// Load raw-capable CGImage decode and report mode.
-    private func loadFullResolutionRawCGImageWithMode() -> (image: CGImage?, decodeMode: RawDecodeMode) {
+    nonisolated private func loadFullResolutionRawCGImageWithMode() -> (image: CGImage?, decodeMode: RawDecodeMode) {
         let rawOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false,
             kCGImageSourceShouldAllowFloat: true,
@@ -258,7 +310,7 @@ struct PhotoItem: Identifiable, Equatable {
     /// Read the camera ISO speed from EXIF metadata with source tracking.
     /// Returns (iso: Int, source: String) or nil if not found.
     /// Sources: "ISOSpeedRatings", "RecommendedExposureIndex", "MakerNote", or nil if not found.
-    func readISOWithSource() -> (iso: Int, source: String)? {
+    nonisolated func readISOWithSource() -> (iso: Int, source: String)? {
         guard let src   = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
               let exif  = props[kCGImagePropertyExifDictionary as String] as? [String: Any]
@@ -361,13 +413,13 @@ struct PhotoItem: Identifiable, Equatable {
 
     /// Read the camera ISO speed from EXIF metadata, if present.
     /// For backward compatibility; use readISOWithSource() to get source information.
-    func readISO() -> Int? {
+    nonisolated func readISO() -> Int? {
         readISOWithSource()?.iso
     }
 
     /// Load RAW-specific metadata (DNG tags, color matrices, etc.)
     /// Returns valid RAWMetadata struct even if no RAW data found (check .isValid)
-    func loadRAWMetadata() -> RAWMetadata {
+    nonisolated func loadRAWMetadata() -> RAWMetadata {
         var rawMeta = RAWMetadata()
 
         if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -666,7 +718,7 @@ struct PhotoItem: Identifiable, Equatable {
     // MARK: - Internal Metadata Helpers
 
     /// Build a minimal DNG-style dictionary for WB fallback extraction.
-    private func rawWBDictionary(from rawMetadata: RAWMetadata) -> [String: Any]? {
+    nonisolated private func rawWBDictionary(from rawMetadata: RAWMetadata) -> [String: Any]? {
         var dng: [String: Any] = [:]
         if let neutral = rawMetadata.asShotNeutral { dng["AsShotNeutral"] = neutral }
         if let whiteXY = rawMetadata.asShotWhiteXY { dng["AsShotWhiteXY"] = whiteXY }
@@ -684,7 +736,7 @@ struct PhotoItem: Identifiable, Equatable {
     ///   - exif: EXIF dictionary from CGImageSource
     ///   - tiffDict: TIFF dictionary containing camera maker/model
     ///   - cameraInfo: CameraInfo struct to populate with lens data (inout)
-    private func extractLensDataFromExif(_ exif: [String: Any], _ tiffDict: [String: Any], into cameraInfo: inout CameraInfo) {
+    nonisolated private func extractLensDataFromExif(_ exif: [String: Any], _ tiffDict: [String: Any], into cameraInfo: inout CameraInfo) {
         // Lens manufacturer (tag 42035 / 0xA434)
         if let lensMake = exif["LensMake"] as? String {
             cameraInfo.lensMake = lensMake.isEmpty ? nil : lensMake
@@ -777,7 +829,7 @@ struct PhotoItem: Identifiable, Equatable {
     ///
     /// - Parameter raw: Raw lens model string from EXIF
     /// - Returns: Normalized lens model string
-    private func normalizeLensModel(_ raw: String) -> String {
+    nonisolated private func normalizeLensModel(_ raw: String) -> String {
         var normalized = raw
 
         // Remove redundant "Canon" prefix from Canon EF/RF lenses if already in description
@@ -810,7 +862,7 @@ struct PhotoItem: Identifiable, Equatable {
     ///
     /// - Parameter makerNote: Raw maker note data as String (may be binary or hex)
     /// - Returns: ISO speed value if detected, nil otherwise
-    private func extractNikonISO(from makerNote: String) -> Int? {
+    nonisolated private func extractNikonISO(from makerNote: String) -> Int? {
         guard !makerNote.isEmpty else { return nil }
 
         // Convert string to data if it's a hex string
@@ -890,7 +942,7 @@ struct PhotoItem: Identifiable, Equatable {
     ///
     /// - Parameter makerNote: Raw maker note data as String
     /// - Returns: ISO speed value if detected, nil otherwise
-    private func extractCanonISO(from makerNote: String) -> Int? {
+    nonisolated private func extractCanonISO(from makerNote: String) -> Int? {
         guard !makerNote.isEmpty else { return nil }
 
         // Convert string to data
@@ -979,7 +1031,7 @@ struct PhotoItem: Identifiable, Equatable {
 
     // MARK: - Private EXIF formatting helpers
 
-    private static func parseInt(_ value: Any?) -> Int? {
+    nonisolated private static func parseInt(_ value: Any?) -> Int? {
         switch value {
         case let intValue as Int:
             return intValue
@@ -1007,7 +1059,7 @@ struct PhotoItem: Identifiable, Equatable {
         }
     }
 
-    private static func parseDouble(_ value: Any?) -> Double? {
+    nonisolated private static func parseDouble(_ value: Any?) -> Double? {
         switch value {
         case let value as Double:
             return value.isFinite ? value : nil
@@ -1034,7 +1086,7 @@ struct PhotoItem: Identifiable, Equatable {
         }
     }
 
-    private static func parseString(_ value: Any?) -> String? {
+    nonisolated private static func parseString(_ value: Any?) -> String? {
         if let str = value as? String {
             let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -1042,7 +1094,7 @@ struct PhotoItem: Identifiable, Equatable {
         return nil
     }
 
-    private static func parseDoubleArray(_ value: Any?) -> [Double]? {
+    nonisolated private static func parseDoubleArray(_ value: Any?) -> [Double]? {
         switch value {
         case let direct as [Double]:
             return direct.filter(\.isFinite)
@@ -1073,7 +1125,7 @@ struct PhotoItem: Identifiable, Equatable {
         }
     }
 
-    private static func extractWhiteBalanceMode(from exif: [String: Any]) -> String? {
+    nonisolated private static func extractWhiteBalanceMode(from exif: [String: Any]) -> String? {
         let candidateKeys = [
             kCGImagePropertyExifWhiteBalance as String,
             "WhiteBalance",
@@ -1105,7 +1157,7 @@ struct PhotoItem: Identifiable, Equatable {
         return nil
     }
 
-    private static func extractWhiteBalanceTemperature(from exif: [String: Any], dng: [String: Any]?) -> Double? {
+    nonisolated private static func extractWhiteBalanceTemperature(from exif: [String: Any], dng: [String: Any]?) -> Double? {
         let explicitKeys = [
             "WhiteBalanceTemperature",
             "ColorTemperature",
@@ -1132,7 +1184,7 @@ struct PhotoItem: Identifiable, Equatable {
         return nil
     }
 
-    private static func extractWhiteBalanceTint(from exif: [String: Any], dng: [String: Any]?) -> Double? {
+    nonisolated private static func extractWhiteBalanceTint(from exif: [String: Any], dng: [String: Any]?) -> Double? {
         let explicitKeys = [
             "WhiteBalanceTint",
             "WhiteBalanceBias",
@@ -1162,7 +1214,7 @@ struct PhotoItem: Identifiable, Equatable {
         return nil
     }
 
-    private static func whitePointToTemperature(x: Double, y: Double) -> Double? {
+    nonisolated private static func whitePointToTemperature(x: Double, y: Double) -> Double? {
         guard x >= 0.0, y >= 0.0, y < 1.0 else { return nil }
 
         let denominator = (0.1858 - y)
@@ -1175,7 +1227,7 @@ struct PhotoItem: Identifiable, Equatable {
         return clamped
     }
 
-    private static func formatShutterSpeed(_ seconds: Double) -> String {
+    nonisolated private static func formatShutterSpeed(_ seconds: Double) -> String {
         if seconds >= 1.0 {
             return String(format: "%.1f\"", seconds)
         } else {
@@ -1184,7 +1236,7 @@ struct PhotoItem: Identifiable, Equatable {
         }
     }
 
-    private static func formatFlash(_ bits: Int) -> String {
+    nonisolated private static func formatFlash(_ bits: Int) -> String {
         // Bit 0: Flash fired (0=did not fire, 1=fired)
         let fired = (bits & 0x01) != 0
         let mode = (bits >> 3) & 0x03
@@ -1201,7 +1253,7 @@ struct PhotoItem: Identifiable, Equatable {
         }
     }
 
-    private static func parseExifDate(_ dateStr: String) -> Date? {
+    nonisolated private static func parseExifDate(_ dateStr: String) -> Date? {
         // Format: "2023:12:25 14:30:45"
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
@@ -1242,7 +1294,7 @@ struct PhotoItem: Identifiable, Equatable {
     }
 
     /// Load preview from cache, or generate and cache it
-    mutating func loadPreview() -> NSImage? {
+    mutating nonisolated func loadPreview() -> NSImage? {
         // Check memory cache first
         if let cached = cachedPreview {
             return cached

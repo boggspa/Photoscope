@@ -6,6 +6,7 @@
 //  All drawn via SwiftUI Canvas for zero-overhead rendering.
 
 import SwiftUI
+import Foundation
 
 // MARK: - Container
 
@@ -21,9 +22,13 @@ struct ScopesView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(.bar)
+                .background(PhotoscopeTheme.headerFill)
 
-            Divider()
+            HairlineDivider()
+
+            if let data = scopeData {
+                ScopesClippingWarningView(readout: .from(data))
+            }
 
             GeometryReader { geo in
                 let h = (geo.size.height - 2) / 3
@@ -61,12 +66,198 @@ struct ScopesView: View {
 
     private func placeholderScope(_ label: String, h: CGFloat) -> some View {
         ZStack {
-            Color(white: 0.08)
+            PhotoscopeTheme.scopeFill
             Text(label)
                 .font(.system(size: 8))
                 .foregroundStyle(.quaternary)
         }
         .frame(height: h)
+    }
+}
+
+// MARK: - Clipping warning
+
+private struct ScopesClippingWarningView: View {
+    let readout: ClippingReadout
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: readout.hasWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(readout.tint)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(readout.title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(readout.hasWarning ? readout.tint : .secondary)
+                    .lineLimit(1)
+
+                Text(readout.detail)
+                    .font(.system(size: 8))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(readout.tint.opacity(readout.hasWarning ? 0.12 : 0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(readout.tint.opacity(readout.hasWarning ? 0.28 : 0.14), lineWidth: 0.7)
+        )
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(PhotoscopeTheme.panelFill.opacity(0.62))
+    }
+}
+
+private struct ClippingReadout {
+    var title: String
+    var detail: String
+    var tint: Color
+    var hasWarning: Bool
+
+    static func from(_ data: ScopeData) -> ClippingReadout {
+        if let exposure = data.exposure {
+            return from(exposure)
+        }
+
+        return fromParade(data.rgbParade)
+    }
+
+    private static func from(_ exposure: ExposureAnalysis) -> ClippingReadout {
+        let highlightText = percentText(exposure.highlightClippingPercentage)
+        let shadowText = percentText(exposure.shadowClippingPercentage)
+
+        switch (exposure.highlightsClipped, exposure.shadowsCrushed) {
+        case (true, true):
+            return ClippingReadout(
+                title: "Highlight and shadow clipping",
+                detail: "Highlights \(highlightText) · shadows \(shadowText)",
+                tint: .red,
+                hasWarning: true
+            )
+        case (true, false):
+            return ClippingReadout(
+                title: "Highlight clipping",
+                detail: "Estimated clipped highlights \(highlightText)",
+                tint: .orange,
+                hasWarning: true
+            )
+        case (false, true):
+            return ClippingReadout(
+                title: "Shadow clipping",
+                detail: "Estimated crushed shadows \(shadowText)",
+                tint: .orange,
+                hasWarning: true
+            )
+        case (false, false):
+            return ClippingReadout(
+                title: "No clipping warning",
+                detail: "Exposure analysis reports clear highlights and shadows",
+                tint: .green,
+                hasWarning: false
+            )
+        }
+    }
+
+    private static func fromParade(_ parade: RGBParadeData) -> ClippingReadout {
+        let highlights = clippedChannels(
+            red: parade.red.map(\.max),
+            green: parade.green.map(\.max),
+            blue: parade.blue.map(\.max),
+            threshold: 0.995,
+            isHighlight: true
+        )
+        let shadows = clippedChannels(
+            red: parade.red.map(\.min),
+            green: parade.green.map(\.min),
+            blue: parade.blue.map(\.min),
+            threshold: 0.005,
+            isHighlight: false
+        )
+
+        let highlightChannels = channelList(highlights.channels)
+        let shadowChannels = channelList(shadows.channels)
+        let highlightText = percentText(highlights.share)
+        let shadowText = percentText(shadows.share)
+
+        switch (!highlights.channels.isEmpty, !shadows.channels.isEmpty) {
+        case (true, true):
+            return ClippingReadout(
+                title: "Possible clipping at both rails",
+                detail: "High \(highlightChannels) \(highlightText) · low \(shadowChannels) \(shadowText) of parade columns",
+                tint: .red,
+                hasWarning: true
+            )
+        case (true, false):
+            return ClippingReadout(
+                title: "Possible highlight clipping",
+                detail: "\(highlightChannels) touching upper rail in \(highlightText) of parade columns",
+                tint: .orange,
+                hasWarning: true
+            )
+        case (false, true):
+            return ClippingReadout(
+                title: "Possible shadow clipping",
+                detail: "\(shadowChannels) touching lower rail in \(shadowText) of parade columns",
+                tint: .orange,
+                hasWarning: true
+            )
+        case (false, false):
+            return ClippingReadout(
+                title: "No clipping warning",
+                detail: "RGB parade is clear of the upper and lower rails",
+                tint: .green,
+                hasWarning: false
+            )
+        }
+    }
+
+    private static func clippedChannels(
+        red: [Float],
+        green: [Float],
+        blue: [Float],
+        threshold: Float,
+        isHighlight: Bool
+    ) -> (channels: [String], share: Float) {
+        let samples: [(String, [Float])] = [("R", red), ("G", green), ("B", blue)]
+        var channels: [String] = []
+        var largestShare: Float = 0
+
+        for (name, values) in samples {
+            guard !values.isEmpty else { continue }
+
+            let clippedCount = values.reduce(0) { count, value in
+                let isClipped = isHighlight ? value >= threshold : value <= threshold
+                return count + (isClipped ? 1 : 0)
+            }
+            let share = Float(clippedCount) / Float(values.count)
+
+            if clippedCount > 0 {
+                channels.append(name)
+                largestShare = max(largestShare, share)
+            }
+        }
+
+        return (channels, largestShare)
+    }
+
+    private static func channelList(_ channels: [String]) -> String {
+        channels.isEmpty ? "RGB" : channels.joined(separator: "/")
+    }
+
+    private static func percentText(_ value: Float) -> String {
+        if value > 0 && value < 0.001 {
+            return "<0.1%"
+        }
+
+        return String(format: "%.1f%%", value * 100)
     }
 }
 
@@ -77,7 +268,7 @@ struct HistogramView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Color(white: 0.08)
+            PhotoscopeTheme.scopeFill
             Canvas { ctx, size in
                 drawGuides(ctx, size)
                 fillChannel(ctx, size, data.luma,  .white.opacity(0.22))
@@ -122,7 +313,7 @@ struct RGBParadeView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Color(white: 0.08)
+            PhotoscopeTheme.scopeFill
             Canvas { ctx, size in
                 let tw = size.width / 3
                 drawParade(ctx, ox: 0,      w: tw, h: size.height, cols: data.red,   color: .red)
@@ -172,7 +363,7 @@ struct VectorscopeView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Color(white: 0.08)
+            PhotoscopeTheme.scopeFill
             Canvas { ctx, size in
                 let cx = size.width / 2, cy = size.height / 2
                 let r  = min(cx, cy) - 6

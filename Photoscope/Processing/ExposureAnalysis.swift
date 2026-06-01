@@ -8,7 +8,7 @@
 import Foundation
 
 /// Analysis results for exposure and clipping issues in an image.
-struct ExposureAnalysis: Equatable, Codable {
+nonisolated struct ExposureAnalysis: Equatable, Codable {
     /// Whether any channel has significant clipping (blown highlights).
     var highlightsClipped: Bool = false
 
@@ -49,7 +49,7 @@ struct ExposureAnalysis: Equatable, Codable {
 }
 
 /// Analyzes histogram data against sensor metadata to detect clipping and suggest recovery.
-enum ExposureAnalyzer {
+nonisolated enum ExposureAnalyzer {
 
     /// Analyze histogram data and optionally RAW metadata to assess exposure.
     ///

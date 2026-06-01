@@ -9,7 +9,7 @@ import Foundation
 
 /// Metadata specific to RAW image files, particularly DNG format.
 /// Extracted from EXIF/TIFF tags during image loading.
-struct RAWMetadata: Codable, Equatable {
+nonisolated struct RAWMetadata: Codable, Equatable {
     /// DNG WhiteLevel tag: maximum value in raw image data
     /// Used for proper exposure/highlight recovery
     var whiteLevel: Int?

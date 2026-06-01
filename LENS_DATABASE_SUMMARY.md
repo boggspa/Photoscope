@@ -2,7 +2,6 @@
 
 **Date:** April 2, 2026
 **Status:** ✅ Complete - Build Successful
-**Token Usage:** ~100,000 of 200,000 (50%)
 
 ---
 
@@ -280,21 +279,6 @@ User sees lens info in UI
 
 ---
 
-## Token Usage Summary
-
-- **Phase 1 (Data Model):** ~5,000 tokens
-- **Phase 2 (EXIF Extraction):** ~15,000 tokens
-- **Phase 4 (UI Integration):** ~8,000 tokens
-- **Phase 5 (LensNormalizer):** ~12,000 tokens
-- **Phase 6 (Testing Guide):** ~20,000 tokens
-- **Planning & Setup:** ~15,000 tokens
-
-**Total:** ~75,000 tokens (37.5% of 200,000 budget)
-
-**Remaining:** ~125,000 tokens (62.5% available for future enhancements)
-
----
-
 ## What Works Now
 
 ✅ Extract lens manufacturer from EXIF
@@ -311,7 +295,7 @@ User sees lens info in UI
 
 ## Future Enhancement Opportunities
 
-With remaining token budget (~125,000), consider:
+Areas worth considering next:
 
 1. **Lens Correction Profiles** (4-5 hours)
    - Vignetting correction

@@ -26,10 +26,10 @@ struct LayersPanel: View {
                 .help("Add correction layer")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(.bar)
+            .padding(.vertical, 6)
+            .background(PhotoscopeTheme.headerFill)
 
-            Divider()
+            HairlineDivider()
 
             // ── Card strip ──────────────────────────────────────────────────
             ScrollView(.horizontal, showsIndicators: false) {
@@ -71,8 +71,9 @@ struct LayersPanel: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
             }
-            .background(Color(nsColor: .underPageBackgroundColor))
+            .background(PhotoscopeTheme.panelFill.opacity(0.68))
         }
+        .background(PhotoscopeTheme.panelFill.opacity(0.82))
     }
 
     private func maskShortName(_ type: MaskType) -> String {
@@ -81,6 +82,9 @@ struct LayersPanel: View {
         case .radialGradient: return "Radial"
         case .rectangle:      return "Rect"
         case .ellipse:        return "Ellipse"
+        case .luminanceRange: return "Luma"
+        case .colorRange:     return "Color"
+        case .brush:          return "Brush"
         }
     }
 }
@@ -148,12 +152,12 @@ private struct LayerCard: View {
         .background(
             RoundedRectangle(cornerRadius: 6)
                 .fill(isSelected
-                      ? AnyShapeStyle(Color.accentColor.opacity(0.4))
-                      : AnyShapeStyle(Color(nsColor: .controlBackgroundColor)))
+                      ? AnyShapeStyle(PhotoscopeTheme.accent.opacity(0.28))
+                      : AnyShapeStyle(PhotoscopeTheme.controlFill))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6)
-                .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                .stroke(isSelected ? PhotoscopeTheme.accent.opacity(0.7) : PhotoscopeTheme.hairline, lineWidth: isSelected ? 1.1 : 0.7)
         )
         .opacity(isVisible ? 1.0 : 0.45)
         .onTapGesture { onTap() }

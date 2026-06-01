@@ -6,6 +6,20 @@
 import SwiftUI
 import AppKit
 import Combine
+import CoreText
+import CoreText
+
+struct AppNotification: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case error
+        case warning
+    }
+
+    let id = UUID()
+    var title: String
+    var message: String
+    var kind: Kind = .error
+}
 
 @MainActor
 final class AppState: ObservableObject {
@@ -39,8 +53,17 @@ final class AppState: ObservableObject {
         scheduleProcessing()
     } }
 
+    /// Circular non-destructive retouch operations applied after base adjustments and layers.
+    @Published var retouchSpots: [RetouchSpot] = [] { didSet {
+        recordUserInteraction()
+        scheduleProcessing()
+    } }
+
     /// Which layer is active in the panel — nil means the base.
     @Published var selectedLayerID: UUID? = nil
+
+    /// Named edit snapshots for the selected photo. Stores adjustment state only, not pixels.
+    @Published var editSnapshots: [EditSnapshot] = []
 
     /// Show the mask overlay on the viewport for the selected correction layer.
     @Published var showMaskOverlay: Bool = false
@@ -49,6 +72,7 @@ final class AppState: ObservableObject {
     @Published var processedImage: CGImage?
     @Published var imageVersion:   Int  = 0
     @Published var isProcessing:   Bool = false
+    @Published var notification: AppNotification?
 
     /// ISO speed read from the selected photo's EXIF (nil if unavailable).
     @Published var nativeISO: Int? = nil
@@ -103,19 +127,21 @@ final class AppState: ObservableObject {
         return photoEditStates[photo.id]?.hasVisualEdits ?? false
     }
 
+    func setRating(_ rating: Int, for photo: PhotoItem) {
+        guard let idx = importedPhotos.firstIndex(where: { $0.id == photo.id }) else { return }
+        importedPhotos[idx].rating = min(max(rating, 0), 5)
+    }
+
+    func toggleFlag(for photo: PhotoItem) {
+        guard let idx = importedPhotos.firstIndex(where: { $0.id == photo.id }) else { return }
+        importedPhotos[idx].isFlagged.toggle()
+    }
+
     /// Adjustment clipboard for copy → paste across photos.
     @Published var adjustmentClipboard: PhotoEditState? = nil
 
     /// Show batch metadata editor
     @Published var showBatchMetadataEditor = false
-
-    /// Batch export progress (nil when idle) - DEPRECATED: Use backgroundTasks instead
-    @Published var batchExportProgress: (current: Int, total: Int)? = nil {
-        didSet {
-            // For backwards compatibility with UI that still uses this property
-            // (will be phased out in favor of backgroundTasks)
-        }
-    }
 
     /// Track active export batch task ID (for coordinating multiple exports)
     private var activeExportBatchId: UUID?
@@ -147,6 +173,7 @@ final class AppState: ObservableObject {
 
     private var processingTask: Task<Void, Never>?
     private var imageLoadTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
 
     /// Per-photo edit state — keyed by PhotoItem.id.
     private var photoEditStates: [UUID: PhotoEditState] = [:]
@@ -178,11 +205,27 @@ final class AppState: ObservableObject {
         // Load persisted library index for faster startup
         loadLibraryIndex()
 
+        ExportPresetStore.reportError = { [weak self] title, message in
+            Task { @MainActor in
+                self?.showError(title, message: message)
+            }
+        }
+
         // Update cache size periodically
         updateCacheSize()
 
         // Wire up tracker callbacks
         setupTrackerCallbacks()
+
+        // Forward nested tracker changes so UI that observes AppState refreshes when
+        // background task progress/status changes.
+        backgroundTasks.objectWillChange
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.objectWillChange.send()
+                }
+            }
+            .store(in: &cancellables)
 
         // Start idle detection timer
         startIdleDetection()
@@ -190,14 +233,20 @@ final class AppState: ObservableObject {
 
     deinit {
         idleTimer?.cancel()
-        // Save library index in background
-        Task.detached(priority: .background) { [index = libraryIndex] in
-            do {
-                try index.save()
-            } catch {
-                print("Failed to save library index on app quit: \(error)")
-            }
+        ExportPresetStore.reportError = nil
+        do {
+            try libraryIndex.save()
+        } catch {
+            print("Failed to save library index on app quit: \(error)")
         }
+    }
+
+    func showError(_ title: String, message: String) {
+        notification = AppNotification(title: title, message: message, kind: .error)
+    }
+
+    func showWarning(_ title: String, message: String) {
+        notification = AppNotification(title: title, message: message, kind: .warning)
     }
 
     // MARK: - Tracker Callbacks
@@ -228,6 +277,22 @@ final class AppState: ObservableObject {
                 self?.backgroundTasks.recordCacheMiss()
             }
         }
+    }
+
+    var activeBatchExportTask: BackgroundTask? {
+        backgroundTasks.activeTasks.first { $0.type == .batchExport }
+    }
+
+    var isBatchExporting: Bool {
+        activeBatchExportTask != nil
+    }
+
+    var activeBatchExportProgress: (current: Int, total: Int)? {
+        guard let task = activeBatchExportTask, !importedPhotos.isEmpty else { return nil }
+
+        let total = importedPhotos.count
+        let current = min(total, max(0, Int((task.progress * Double(total)).rounded())))
+        return (current, total)
     }
 
     // MARK: - Active adjustments (base or selected layer)
@@ -272,16 +337,36 @@ final class AppState: ObservableObject {
         for photo in newPhotos {
             libraryIndex.addOrUpdate(photo.metadata)
         }
-        // Save in background
-        let indexToSave = libraryIndex
-        Task.detached(priority: .background) {
-            try? indexToSave.save()
-        }
+        try? libraryIndex.save()
 
         if selectedPhoto == nil { selectedPhoto = importedPhotos.first }
 
         // Show first-import ML detection prompt
         showFirstImportDialogIfNeeded()
+    }
+
+    func createVirtualCopy(of photo: PhotoItem? = nil) {
+        guard let original = photo ?? selectedPhoto,
+              let originalIndex = importedPhotos.firstIndex(where: { $0.id == original.id })
+        else { return }
+
+        if selectedPhoto?.id == original.id {
+            photoEditStates[original.id] = currentEditState(for: original.id)
+        }
+
+        var copy = PhotoItem(virtualCopyOf: importedPhotos[originalIndex])
+        copy.rating = importedPhotos[originalIndex].rating
+        copy.isFlagged = importedPhotos[originalIndex].isFlagged
+        copy.isRejected = importedPhotos[originalIndex].isRejected
+        copy.colorLabel = importedPhotos[originalIndex].colorLabel
+
+        importedPhotos.insert(copy, at: importedPhotos.index(after: originalIndex))
+        photoEditStates[copy.id] = photoEditStates[original.id] ?? PhotoEditState()
+        libraryIndex.addOrUpdate(copy.metadata)
+
+        try? libraryIndex.save()
+
+        selectedPhoto = copy
     }
 
     private func showFirstImportDialogIfNeeded() {
@@ -339,11 +424,7 @@ final class AppState: ObservableObject {
 
         // Update library index
         libraryIndex.remove(id: photo.id)
-        // Save in background
-        let indexToSave = libraryIndex
-        Task.detached(priority: .background) {
-            try? indexToSave.save()
-        }
+        try? libraryIndex.save()
 
         if selectedPhoto?.id == photo.id { selectedPhoto = importedPhotos.first }
     }
@@ -531,6 +612,39 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Edit snapshots
+
+    func createEditSnapshot(named rawName: String) {
+        let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = "Snapshot \(editSnapshots.count + 1)"
+        let snapshot = EditSnapshot(
+            name: trimmedName.isEmpty ? fallbackName : trimmedName,
+            colorAdjustments: colorAdjustments,
+            correctionLayers: correctionLayers,
+            retouchSpots: retouchSpots,
+            selectedLayerID: selectedLayerID
+        )
+
+        editSnapshots.insert(snapshot, at: 0)
+        persistCurrentEditState()
+    }
+
+    func applyEditSnapshot(id: UUID) {
+        guard let snapshot = editSnapshots.first(where: { $0.id == id }) else { return }
+
+        colorAdjustments = snapshot.colorAdjustments
+        correctionLayers = snapshot.correctionLayers
+        retouchSpots = snapshot.retouchSpots
+        selectedLayerID = snapshot.selectedLayerID
+        showMaskOverlay = selectedLayerID != nil
+        persistCurrentEditState()
+    }
+
+    func deleteEditSnapshot(id: UUID) {
+        editSnapshots.removeAll { $0.id == id }
+        persistCurrentEditState()
+    }
+
     // MARK: - Adjustment clipboard (copy / paste)
 
     func copyAdjustments() {
@@ -542,6 +656,7 @@ final class AppState: ObservableObject {
         guard let clip = adjustmentClipboard else { return }
         colorAdjustments = clip.colorAdjustments
         correctionLayers = clip.correctionLayers
+        retouchSpots    = clip.retouchSpots
         selectedLayerID  = nil
         showMaskOverlay  = false
     }
@@ -572,7 +687,9 @@ final class AppState: ObservableObject {
         let state = photoEditStates[photo.id] ?? PhotoEditState()
         colorAdjustments = state.colorAdjustments
         correctionLayers = state.correctionLayers
+        retouchSpots    = state.retouchSpots
         selectedLayerID  = state.selectedLayerID
+        editSnapshots    = state.snapshots
         showMaskOverlay  = false
         nativeISO      = state.rawCapture.nativeISO ?? fullExif.cameraInfo.iso
         isoSource      = state.rawCapture.isoSource
@@ -698,6 +815,7 @@ final class AppState: ObservableObject {
         guard let source = sourceImage else { isProcessing = false; return }
         let baseAdj   = colorAdjustments
         let layers    = correctionLayers
+        let spots     = retouchSpots
         let nativeISO = self.nativeISO
         let selectedPhoto = self.selectedPhoto  // Capture for exposure analysis
         let decodeMode = self.rawDecodeMode
@@ -715,12 +833,15 @@ final class AppState: ObservableObject {
             // Generate fully-processed image
             let baseCI = ImageProcessor.applyToCIImage(baseAdj, source: source, nativeISO: nativeISO, rawMetadata: rawMetadata)
 
-            let result: CGImage?
+            let composedCI: CIImage?
             if layers.isEmpty {
-                result = ImageProcessor.ciContext.createCGImage(baseCI, from: baseCI.extent)
+                composedCI = baseCI
             } else {
-                result = LayerCompositor.composite(source: source, base: baseCI, layers: layers)
+                composedCI = LayerCompositor.composite(source: source, base: baseCI, layers: layers)
+                    .map { CIImage(cgImage: $0) }
             }
+            let retouchedCI = composedCI.map { ImageProcessor.applyRetouchSpots(spots, to: $0) }
+            let result = retouchedCI.flatMap { ImageProcessor.ciContext.createCGImage($0, from: $0.extent) }
 
             // Compute exposure analysis for RAW files
             let scopeData = ScopeAnalyzer.analyze(source, rawMetadata: rawMetadata, isRaw: isRaw)
@@ -740,12 +861,14 @@ final class AppState: ObservableObject {
                 }
             }
 
+            let fusionAnalysis = fusion
+
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.transformedImage = transformedImg
                 self.processedImage = result
                 self.exposureAnalysis = exposure
-                self.exposureFusionAnalysis = fusion
+                self.exposureFusionAnalysis = fusionAnalysis
                 self.imageVersion  += 1
                 self.isProcessing   = false
             }
@@ -760,28 +883,56 @@ final class AppState: ObservableObject {
             photoEditStates[current.id] = currentEditState()
         }
 
-        var editsByURL: [String: PhotoEditState] = [:]
+        var editsByID: [String: PhotoEditState] = [:]
+        var cullByID: [String: PhotoCullMetadata] = [:]
         for photo in importedPhotos {
             if let state = photoEditStates[photo.id] {
-                editsByURL[photo.url.absoluteString] = state
+                editsByID[photo.id.uuidString] = state
+            }
+            if photo.rating > 0 || photo.isFlagged || photo.isRejected || photo.colorLabel != .none {
+                cullByID[photo.id.uuidString] = PhotoCullMetadata(
+                    rating: photo.rating,
+                    isFlagged: photo.isFlagged,
+                    isRejected: photo.isRejected,
+                    colorLabel: photo.colorLabel
+                )
             }
         }
 
         let project = PhotoscopeProject(
+            photoEntries: importedPhotos.map {
+                PhotoscopeProjectPhotoEntry(
+                    id: $0.id,
+                    urlString: $0.url.absoluteString,
+                    isVirtualCopy: $0.isVirtualCopy
+                )
+            },
             photoURLStrings:   importedPhotos.map { $0.url.absoluteString },
-            editStates:        editsByURL,
+            editStates:        editsByID,
+            cullMetadata:      cullByID,
+            selectedPhotoIDString: selectedPhoto?.id.uuidString,
             selectedURLString: selectedPhoto?.url.absoluteString
         )
 
-        guard let data = try? JSONEncoder().encode(project) else { return }
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(project)
+        } catch {
+            showError("Project save failed", message: "Photoscope could not encode this project: \(error.localizedDescription)")
+            return
+        }
 
         let panel = NSSavePanel()
         panel.allowedContentTypes  = [.photoscopeProject]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "Untitled.photoscope"
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            try? data.write(to: url)
+        panel.begin { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                self.showError("Project save failed", message: "Photoscope could not write \(url.lastPathComponent): \(error.localizedDescription)")
+            }
         }
     }
 
@@ -792,27 +943,50 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories  = false
         panel.allowsMultipleSelection = false
         panel.begin { [weak self] response in
-            guard let self, response == .OK, let url = panel.url,
-                  let data = try? Data(contentsOf: url),
-                  let project = try? JSONDecoder().decode(PhotoscopeProject.self, from: data)
-            else { return }
+            guard let self, response == .OK, let url = panel.url else { return }
 
-            // Rebuild PhotoItem list from saved URL strings.
-            let photos = project.photoURLStrings.compactMap { str -> PhotoItem? in
-                guard let photoURL = URL(string: str) else { return nil }
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch {
+                self.showError("Project load failed", message: "Photoscope could not read \(url.lastPathComponent): \(error.localizedDescription)")
+                return
+            }
+
+            let project: PhotoscopeProject
+            do {
+                project = try JSONDecoder().decode(PhotoscopeProject.self, from: data)
+            } catch {
+                self.showError("Project load failed", message: "Photoscope could not decode \(url.lastPathComponent): \(error.localizedDescription)")
+                return
+            }
+
+            // Rebuild PhotoItem list from saved entries.
+            let photos = project.photoEntries.compactMap { entry -> PhotoItem? in
+                guard let photoURL = URL(string: entry.urlString) else { return nil }
                 // Skip files that no longer exist on disk.
                 guard FileManager.default.fileExists(atPath: photoURL.path) else { return nil }
-                return PhotoItem(url: photoURL)
+                var photo = PhotoItem(url: photoURL, id: entry.id, isVirtualCopy: entry.isVirtualCopy)
+
+                let entryKey = entry.id.uuidString
+                if let cull = (project.cullMetadata[entryKey] ?? project.cullMetadata[entry.urlString])?.clamped {
+                    photo.rating = cull.rating
+                    photo.isFlagged = cull.isFlagged
+                    photo.isRejected = cull.isRejected
+                    photo.colorLabel = cull.colorLabel
+                }
+                return photo
             }
 
             // Restore edit states keyed by URL → PhotoItem.id.
             var restoredStates: [UUID: PhotoEditState] = [:]
             for photo in photos {
-                if let state = project.editStates[photo.url.absoluteString] {
+                if let state = project.editStates[photo.id.uuidString] ?? project.editStates[photo.url.absoluteString] {
                     restoredStates[photo.id] = state
                 }
             }
 
+            let selectedPhotoID = project.selectedPhotoIDString.flatMap(UUID.init(uuidString:))
             let selectedURL = project.selectedURLString
 
             // Apply on main actor.
@@ -820,9 +994,18 @@ final class AppState: ObservableObject {
             self.photoEditStates = restoredStates
 
             // Select the photo that was active at save time (or the first).
-            let target = photos.first(where: { $0.url.absoluteString == selectedURL })
+            let target = photos.first(where: { $0.id == selectedPhotoID })
+                      ?? photos.first(where: { $0.url.absoluteString == selectedURL })
                       ?? photos.first
             self.selectedPhoto = target
+
+            let missingCount = project.photoURLStrings.count - photos.count
+            if missingCount > 0 {
+                self.showWarning(
+                    "Project loaded with missing files",
+                    message: "\(missingCount) photo\(missingCount == 1 ? "" : "s") could not be found on disk."
+                )
+            }
         }
     }
 
@@ -833,7 +1016,7 @@ final class AppState: ObservableObject {
         let panel = NSSavePanel()
         panel.allowedContentTypes  = [exportSettings.format.utType]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = exportFilename()
+        panel.nameFieldStringValue = exportFilename(for: selectedPhoto?.url)
         if let dest = exportSettings.destination { panel.directoryURL = dest }
 
         // Prepare metadata to embed if enabled
@@ -842,9 +1025,19 @@ final class AppState: ObservableObject {
             settings.exportMetadata = currentEditState().exifMetadata
         }
 
-        panel.begin { response in
+        panel.begin { [weak self] response in
+            guard let self else { return }
             guard response == .OK, let url = panel.url else { return }
-            Task.detached { AppState.writeExportImage(image, to: url, settings: settings) }
+            Task.detached { [weak self] in
+                do {
+                    try AppState.writeExportImage(image, to: url, settings: settings)
+                } catch {
+                    let message = "Photoscope could not write \(url.lastPathComponent): \(error.localizedDescription)"
+                    await MainActor.run { [weak self] in
+                        self?.showError("Export failed", message: message)
+                    }
+                }
+            }
         }
     }
 
@@ -881,12 +1074,13 @@ final class AppState: ObservableObject {
             let batchTask = self.backgroundTasks.startTask(for: UUID(), type: .batchExport)
             self.activeExportBatchId = batchId
 
-            // For backwards compatibility
-            self.batchExportProgress = (current: 0, total: photos.count)
-
             Task.detached(priority: .userInitiated) { [weak self] in
+                var exportFailures: [String] = []
+
                 for (i, photo) in photos.enumerated() {
-                    guard self?.activeExportBatchId == batchId else { break }  // Cancel if new export started
+                    let appState = self
+                    let shouldContinue = await MainActor.run { appState?.activeExportBatchId == batchId }
+                    guard shouldContinue else { break }  // Cancel if new export started
 
                     let state = (photo.id == currentID ? currentState : nil)
                                 ?? states[photo.id]
@@ -912,9 +1106,15 @@ final class AppState: ObservableObject {
                         }
 
                         if let img = result {
-                            let base     = photo.url.deletingPathExtension().lastPathComponent
-                            let suffix   = settings.filenameSuffix
-                            let filename = "\(base)\(suffix.isEmpty ? "" : suffix).\(settings.format.fileExtension)"
+                            let filename = settings.resolvedFilename(
+                                for: ExportFilenameContext(
+                                    sourceURL: photo.url,
+                                    index: i + 1,
+                                    total: photos.count,
+                                    format: settings.format,
+                                    suffix: settings.filenameSuffix
+                                )
+                            )
 
                             // Prepare export settings with metadata if enabled
                             var exportSettings = settings
@@ -922,9 +1122,17 @@ final class AppState: ObservableObject {
                                 exportSettings.exportMetadata = state.exifMetadata
                             }
 
-                            AppState.writeExportImage(img, to: folder.appendingPathComponent(filename),
-                                                      settings: exportSettings)
+                            do {
+                                try AppState.writeExportImage(img, to: folder.appendingPathComponent(filename),
+                                                              settings: exportSettings)
+                            } catch {
+                                exportFailures.append("\(filename): \(error.localizedDescription)")
+                            }
+                        } else {
+                            exportFailures.append("\(photo.url.lastPathComponent): could not render processed image")
                         }
+                    } else {
+                        exportFailures.append("\(photo.url.lastPathComponent): could not load source image")
                     }
 
                     let done = i + 1
@@ -932,14 +1140,20 @@ final class AppState: ObservableObject {
 
                     await MainActor.run { [weak self] in
                         self?.backgroundTasks.updateProgress(for: batchTask.id, progress: progress)
-                        self?.batchExportProgress = (current: done, total: photos.count)
                     }
                 }
 
+                let completedFailures = exportFailures
+
                 await MainActor.run { [weak self] in
                     self?.backgroundTasks.completeTask(batchTask.id)
-                    self?.batchExportProgress = nil
                     self?.activeExportBatchId = nil
+                    if !completedFailures.isEmpty {
+                        let firstFailure = completedFailures.first ?? "Unknown export failure"
+                        let remaining = completedFailures.count - 1
+                        let suffix = remaining > 0 ? " (\(remaining) more)" : ""
+                        self?.showError("Batch export incomplete", message: "\(firstFailure)\(suffix)")
+                    }
                 }
             }
         }
@@ -947,10 +1161,14 @@ final class AppState: ObservableObject {
 
     // MARK: - Helpers
 
-    private func exportFilename() -> String {
-        let base   = selectedPhoto?.url.deletingPathExtension().lastPathComponent ?? "export"
-        let suffix = exportSettings.filenameSuffix.isEmpty ? "" : exportSettings.filenameSuffix
-        return "\(base)\(suffix).\(exportSettings.format.fileExtension)"
+    private func exportFilename(for sourceURL: URL?) -> String {
+        exportSettings.resolvedFilename(
+            for: ExportFilenameContext(
+                sourceURL: sourceURL,
+                format: exportSettings.format,
+                suffix: exportSettings.filenameSuffix
+            )
+        )
     }
 
     /// Snapshot the current in-memory edit state without dropping captured EXIF/RAW state.
@@ -959,7 +1177,9 @@ final class AppState: ObservableObject {
         var state = id.flatMap { photoEditStates[$0] } ?? PhotoEditState()
         state.colorAdjustments = colorAdjustments
         state.correctionLayers = correctionLayers
+        state.retouchSpots = retouchSpots
         state.selectedLayerID = selectedLayerID
+        state.snapshots = editSnapshots
         state.rawCapture = RawCaptureState(
             decodeMode: rawDecodeMode,
             nativeISO: nativeISO ?? state.exifMetadata.cameraInfo.iso,
@@ -970,10 +1190,32 @@ final class AppState: ObservableObject {
         return state
     }
 
+    private func persistCurrentEditState() {
+        guard let id = selectedPhoto?.id else { return }
+        photoEditStates[id] = currentEditState(for: id)
+    }
+
+    enum ExportWriteError: LocalizedError {
+        case couldNotRenderImage
+        case couldNotCreateDestination
+        case destinationFinalizeFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .couldNotRenderImage:
+                return "The image could not be rendered for the selected export settings."
+            case .couldNotCreateDestination:
+                return "The destination file could not be created."
+            case .destinationFinalizeFailed:
+                return "The image writer could not finalize the file."
+            }
+        }
+    }
+
     /// Static, nonisolated so it can be called from any thread / detached task.
     nonisolated static func writeExportImage(
         _ image: CGImage, to url: URL, settings: ExportSettings
-    ) {
+    ) throws {
         // ── 1. Scale ─────────────────────────────────────────────────────────
         var ci = CIImage(cgImage: image)
         let factor = settings.scale.factor(for: CGSize(width: image.width, height: image.height))
@@ -988,9 +1230,14 @@ final class AppState: ObservableObject {
         let cs     = settings.colorSpace.cgColorSpace
         let fmt: CIFormat = settings.use16Bit && settings.format.supports16Bit ? .RGBA16 : .RGBA8
         guard var cgOut = ImageProcessor.ciContext.createCGImage(
-            ci, from: ci.extent, format: fmt, colorSpace: cs) else { return }
+            ci, from: ci.extent, format: fmt, colorSpace: cs) else { throw ExportWriteError.couldNotRenderImage }
 
-        // ── 3. Strip alpha for PNG/TIFF when not requested ───────────────────
+        // ── 3. Optional text watermark ───────────────────────────────────────
+        if let watermarked = renderTextWatermark(on: cgOut, settings: settings, colorSpace: cs) {
+            cgOut = watermarked
+        }
+
+        // ── 4. Strip alpha for PNG/TIFF when not requested ───────────────────
         if settings.format.supportsAlpha && !settings.includeAlpha {
             let bpc = settings.use16Bit ? 16 : 8
             if let ctx = CGContext(
@@ -1004,9 +1251,9 @@ final class AppState: ObservableObject {
             }
         }
 
-        // ── 4. Write ─────────────────────────────────────────────────────────
+        // ── 5. Write ─────────────────────────────────────────────────────────
         guard let dest = CGImageDestinationCreateWithURL(
-            url as CFURL, settings.format.uti, 1, nil) else { return }
+            url as CFURL, settings.format.uti, 1, nil) else { throw ExportWriteError.couldNotCreateDestination }
 
         var props: [String: Any] = [
             kCGImagePropertyDPIWidth  as String: settings.dpi,
@@ -1036,6 +1283,83 @@ final class AppState: ObservableObject {
         }
 
         CGImageDestinationAddImage(dest, cgOut, props as CFDictionary)
-        CGImageDestinationFinalize(dest)
+        guard CGImageDestinationFinalize(dest) else { throw ExportWriteError.destinationFinalizeFailed }
+    }
+
+    nonisolated private static func renderTextWatermark(
+        on image: CGImage,
+        settings: ExportSettings,
+        colorSpace: CGColorSpace
+    ) -> CGImage? {
+        let watermark = settings.textWatermark
+        guard watermark.isEnabled else { return nil }
+
+        let width = image.width
+        let height = image.height
+        let bpc = settings.use16Bit && settings.format.supports16Bit ? 16 : 8
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue |
+            (bpc == 16 ? CGBitmapInfo.byteOrder16Big.rawValue : 0)
+
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: bpc,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        let imageRect = CGRect(x: 0, y: 0, width: width, height: height)
+        context.draw(image, in: imageRect)
+
+        let fontSize = max(1, watermark.fontSize)
+        let inset = max(0, watermark.inset)
+        let opacity = min(max(watermark.opacity, 0), 1)
+        let text = watermark.text.trimmingCharacters(in: .whitespacesAndNewlines) as CFString
+        let font = CTFontCreateWithName("HelveticaNeue-Semibold" as CFString, fontSize, nil)
+        let textColor = CGColor(colorSpace: colorSpace, components: [1, 1, 1, opacity])
+            ?? CGColor(gray: 1, alpha: opacity)
+        let shadowColor = CGColor(colorSpace: colorSpace, components: [0, 0, 0, opacity * 0.45])
+            ?? CGColor(gray: 0, alpha: opacity * 0.45)
+        let attributes: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: textColor
+        ]
+        let shadowAttributes: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: shadowColor
+        ]
+        let attributedText = CFAttributedStringCreate(nil, text, attributes as CFDictionary)!
+        let shadowText = CFAttributedStringCreate(nil, text, shadowAttributes as CFDictionary)!
+        let line = CTLineCreateWithAttributedString(attributedText)
+        let shadowLine = CTLineCreateWithAttributedString(shadowText)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let textWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let textHeight = ascent + descent
+        let origin: CGPoint
+
+        switch watermark.placement {
+        case .topLeft:
+            origin = CGPoint(x: inset, y: CGFloat(height) - inset - ascent)
+        case .topRight:
+            origin = CGPoint(x: CGFloat(width) - textWidth - inset, y: CGFloat(height) - inset - ascent)
+        case .bottomLeft:
+            origin = CGPoint(x: inset, y: inset + descent)
+        case .bottomRight:
+            origin = CGPoint(x: CGFloat(width) - textWidth - inset, y: inset + descent)
+        case .center:
+            origin = CGPoint(x: (CGFloat(width) - textWidth) / 2, y: (CGFloat(height) - textHeight) / 2 + descent)
+        }
+
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: origin.x + 1, y: origin.y - 1)
+        CTLineDraw(shadowLine, context)
+        context.textPosition = origin
+        CTLineDraw(line, context)
+
+        return context.makeImage()
     }
 }

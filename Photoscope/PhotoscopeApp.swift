@@ -10,6 +10,8 @@ struct PhotoscopeApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .preferredColorScheme(.dark)
+                .tint(PhotoscopeTheme.accent)
         }
         .defaultSize(width: 1440, height: 860)
         .windowStyle(.titleBar)

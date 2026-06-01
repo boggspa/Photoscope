@@ -5,8 +5,16 @@
 
 import SwiftUI
 
+extension Notification.Name {
+    static let photoscopeWhiteBalancePickRequested = Notification.Name("photoscopeWhiteBalancePickRequested")
+}
+
 struct ColorCorrectionView: View {
     @EnvironmentObject var appState: AppState
+    @State private var actionStatus: String?
+    @State private var actionStatusToken = 0
+    @State private var showingPasteConfirmation = false
+    @State private var showingResetConfirmation = false
 
     /// Binding that routes to the active layer's adjustments or to the base.
     private var activeAdj: Binding<ColorAdjustments> {
@@ -24,9 +32,23 @@ struct ColorCorrectionView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
+                if let actionStatus {
+                    Text(actionStatus)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.14))
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        .help(actionStatus)
+                }
                 // Copy adjustments to clipboard
                 Button {
                     appState.copyAdjustments()
+                    showActionStatus("Copied")
                 } label: {
                     Image(systemName: "doc.on.doc")
                 }
@@ -37,7 +59,7 @@ struct ColorCorrectionView: View {
 
                 // Paste adjustments from clipboard
                 Button {
-                    withAnimation { appState.pasteAdjustments() }
+                    showingPasteConfirmation = true
                 } label: {
                     Image(systemName: "doc.on.clipboard")
                 }
@@ -45,22 +67,45 @@ struct ColorCorrectionView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(appState.adjustmentClipboard != nil ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.secondary.opacity(0.4)))
                 .disabled(appState.adjustmentClipboard == nil)
-                .help("Paste adjustments from clipboard")
+                .help(appState.adjustmentClipboard == nil ? "Copy adjustments before pasting" : "Paste copied adjustments after confirmation")
 
                 Divider().frame(height: 12)
 
                 Button("Reset") {
-                    withAnimation { appState.activeAdjustments = ColorAdjustments() }
+                    showingResetConfirmation = true
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+                .help("Reset all adjustments after confirmation")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(.bar)
+            .background(PhotoscopeTheme.headerFill)
+            .confirmationDialog("Paste copied adjustments?",
+                                isPresented: $showingPasteConfirmation,
+                                titleVisibility: .visible) {
+                Button("Paste Adjustments") {
+                    withAnimation { appState.pasteAdjustments() }
+                    showActionStatus("Pasted")
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This replaces the current adjustment values.")
+            }
+            .confirmationDialog("Reset adjustments?",
+                                isPresented: $showingResetConfirmation,
+                                titleVisibility: .visible) {
+                Button("Reset Adjustments", role: .destructive) {
+                    withAnimation { appState.activeAdjustments = ColorAdjustments() }
+                    showActionStatus("Reset")
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This returns the current adjustments to their defaults.")
+            }
 
-            Divider()
+            HairlineDivider()
 
             ScrollView {
                 VStack(spacing: 0) {
@@ -92,6 +137,10 @@ struct ColorCorrectionView: View {
                                 value: activeAdj.tint,
                                 range: -150...150,
                                 format: "%.0f")
+                    WhiteBalancePickerRow {
+                        NotificationCenter.default.post(name: .photoscopeWhiteBalancePickRequested, object: nil)
+                        showActionStatus("Pick WB")
+                    }
 
                     SectionDivider()
 
@@ -152,7 +201,7 @@ struct ColorCorrectionView: View {
 
                     SectionDivider()
 
-                    // ── Split Tone ─────────────────────────────────────────
+                    // ── Color Grading ──────────────────────────────────────
                     SplitToneSection(splitTone: activeAdj.splitTone)
 
                     SectionDivider()
@@ -166,6 +215,23 @@ struct ColorCorrectionView: View {
                     FilmEmulationSection(fx: activeAdj.fx)
                 }
                 .padding(.bottom, 8)
+            }
+        }
+        .background(PhotoscopeTheme.panelFill.opacity(0.78))
+    }
+
+    private func showActionStatus(_ message: String) {
+        actionStatusToken += 1
+        let token = actionStatusToken
+
+        withAnimation(.easeOut(duration: 0.16)) {
+            actionStatus = message
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            guard token == actionStatusToken else { return }
+            withAnimation(.easeIn(duration: 0.18)) {
+                actionStatus = nil
             }
         }
     }
@@ -194,6 +260,32 @@ private struct MaskEditorSection: View {
                 }
             ))
         }
+    }
+}
+
+private struct WhiteBalancePickerRow: View {
+    let onPick: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                onPick()
+            } label: {
+                Label("Pick WB", systemImage: "eyedropper.halffull")
+                    .labelStyle(.titleAndIcon)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Enter white-balance pick mode, then click a neutral area in the image")
+
+            Text("Click neutral grey/white in the image")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
     }
 }
 
@@ -250,6 +342,41 @@ private struct MaskEditorContent: View {
                         range: 0...0.5,
                         format: "%.2f")
 
+            switch layer.mask.type {
+            case .luminanceRange:
+                GroupHeader("Luminance Range")
+                ParamSlider("Min",
+                            value: luminanceMinBinding,
+                            range: 0...1,
+                            format: "%.2f")
+                ParamSlider("Max",
+                            value: luminanceMaxBinding,
+                            range: 0...1,
+                            format: "%.2f")
+
+            case .colorRange:
+                GroupHeader("Color Range")
+                ParamSlider("Target R",
+                            value: $layer.mask.params.targetRed,
+                            range: 0...1,
+                            format: "%.2f")
+                ParamSlider("Target G",
+                            value: $layer.mask.params.targetGreen,
+                            range: 0...1,
+                            format: "%.2f")
+                ParamSlider("Target B",
+                            value: $layer.mask.params.targetBlue,
+                            range: 0...1,
+                            format: "%.2f")
+                ParamSlider("Tolerance",
+                            value: $layer.mask.params.colorTolerance,
+                            range: 0...1.75,
+                            format: "%.2f")
+
+            default:
+                EmptyView()
+            }
+
             // Invert + Show Mask toggles
             HStack {
                 Toggle("Invert", isOn: $layer.mask.params.invert)
@@ -264,6 +391,24 @@ private struct MaskEditorContent: View {
             .padding(.vertical, 4)
         }
     }
+
+    private var luminanceMinBinding: Binding<Double> {
+        Binding(
+            get: { layer.mask.params.luminanceMin },
+            set: { newValue in
+                layer.mask.params.luminanceMin = min(newValue, layer.mask.params.luminanceMax)
+            }
+        )
+    }
+
+    private var luminanceMaxBinding: Binding<Double> {
+        Binding(
+            get: { layer.mask.params.luminanceMax },
+            set: { newValue in
+                layer.mask.params.luminanceMax = max(newValue, layer.mask.params.luminanceMin)
+            }
+        )
+    }
 }
 
 // MARK: - Shared sub-views
@@ -274,7 +419,7 @@ struct GroupHeader: View {
     var body: some View {
         Text(title)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(PhotoscopeTheme.textTertiary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.top, 8)
@@ -284,7 +429,7 @@ struct GroupHeader: View {
 
 struct SectionDivider: View {
     var body: some View {
-        Divider().padding(.horizontal, 8).padding(.top, 4)
+        HairlineDivider().padding(.horizontal, 8).padding(.top, 4)
     }
 }
 
@@ -391,7 +536,7 @@ struct HueBandRow: View {
     }
 }
 
-// MARK: - Split Tone section
+// MARK: - Color Grading section
 
 struct SplitToneSection: View {
     @Binding var splitTone: SplitToneSettings
@@ -406,7 +551,7 @@ struct SplitToneSection: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.tertiary)
-                    Text("Split Tone")
+                    Text("Color Grading")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
                     if !splitTone.isIdentity {
@@ -428,9 +573,17 @@ struct SplitToneSection: View {
                 .padding(.bottom, expanded ? 2 : 6)
             }
             .buttonStyle(.plain)
+            .help("Primary shadow/highlight color grading for the active layer or base image.")
 
             if expanded {
                 VStack(spacing: 0) {
+                    Text("Primary shadow and highlight colour for this adjustment stack.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 2)
+                        .padding(.bottom, 4)
                     SplitToneBandEditor("Shadows", systemImage: "moon.fill", band: $splitTone.shadows)
                     Divider().padding(.horizontal, 8).padding(.vertical, 3)
                     SplitToneBandEditor("Highlights", systemImage: "sun.max.fill", band: $splitTone.highlights)
@@ -547,7 +700,7 @@ struct TransformSection: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
                     if !transform.isIdentity {
-                        Circle().fill(Color.accentColor).frame(width: 5, height: 5)
+                        Circle().fill(PhotoscopeTheme.accent).frame(width: 5, height: 5)
                     }
                     Spacer()
                     if !transform.isIdentity {
@@ -641,12 +794,16 @@ private struct TransformIconButton: View {
                 Text(label)
                     .font(.system(size: 8))
             }
-            .foregroundStyle(active ? Color.accentColor : .primary)
+            .foregroundStyle(active ? PhotoscopeTheme.accent : PhotoscopeTheme.textPrimary)
             .frame(minWidth: 36)
             .padding(.vertical, 4)
             .padding(.horizontal, 4)
-            .background(active ? Color.accentColor.opacity(0.12) : Color.clear,
+            .background(active ? PhotoscopeTheme.accent.opacity(0.14) : PhotoscopeTheme.controlFill,
                         in: RoundedRectangle(cornerRadius: 5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(active ? PhotoscopeTheme.accent.opacity(0.45) : PhotoscopeTheme.hairline, lineWidth: 0.6)
+            )
         }
         .buttonStyle(.plain)
         .help(help)

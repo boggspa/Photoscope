@@ -10,39 +10,47 @@ struct TaskProgressCapsule: View {
     let task: BackgroundTask
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
             // Task type and progress percentage
-            HStack {
+            HStack(spacing: 6) {
                 Label(task.type.rawValue, systemImage: task.type.icon)
-                    .font(.caption)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(PhotoscopeTheme.textPrimary)
                     .lineLimit(1)
 
                 Spacer()
 
                 Text(String(format: "%.0f%%", task.progress * 100))
-                    .font(.caption2).monospacedDigit()
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(PhotoscopeTheme.textSecondary)
             }
 
             // Progress bar
             ProgressView(value: task.progress)
                 .progressViewStyle(.linear)
                 .tint(progressColor)
+                .controlSize(.small)
 
             // Status and duration
-            HStack {
+            HStack(spacing: 6) {
                 Text(task.status.displayName)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(statusColor)
                 Spacer()
                 Text(String(format: "%.1fs", task.duration))
-                    .font(.caption2).monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 9).monospacedDigit())
+                    .foregroundStyle(PhotoscopeTheme.textTertiary)
             }
         }
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color(.controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(PhotoscopeTheme.controlFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(PhotoscopeTheme.hairline, lineWidth: 0.7)
         )
     }
 
@@ -55,9 +63,22 @@ struct TaskProgressCapsule: View {
         case .failed, .cancelled:
             return Color.red
         case .processing:
-            return Color.accentColor
+            return PhotoscopeTheme.accent
         case .queued:
             return Color.orange
+        }
+    }
+
+    private var statusColor: Color {
+        switch task.status {
+        case .completed:
+            return Color.green.opacity(0.78)
+        case .failed, .cancelled:
+            return Color.red.opacity(0.78)
+        case .processing:
+            return PhotoscopeTheme.accent.opacity(0.86)
+        case .queued:
+            return Color.orange.opacity(0.78)
         }
     }
 }

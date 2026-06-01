@@ -17,6 +17,7 @@ struct BackgroundTasksPopoverView: View {
                 HStack {
                     Text("Background Tasks")
                         .font(.headline)
+                        .foregroundStyle(PhotoscopeTheme.textPrimary)
                     Spacer()
                     Button(action: { dismiss() }) {
                         Image(systemName: "xmark")
@@ -53,7 +54,7 @@ struct BackgroundTasksPopoverView: View {
                 }
             }
 
-            Divider()
+            HairlineDivider()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -99,7 +100,7 @@ struct BackgroundTasksPopoverView: View {
                 }
             }
 
-            Divider()
+            HairlineDivider()
 
             // Metrics summary
             VStack(spacing: 6) {
@@ -119,11 +120,11 @@ struct BackgroundTasksPopoverView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .padding(8)
-            .background(Color(.controlBackgroundColor))
-            .cornerRadius(4)
+            .proCard(cornerRadius: PhotoscopeTheme.cardCorner)
         }
         .padding(12)
         .frame(width: 320)
+        .background(PhotoscopeTheme.panelFill.opacity(0.90))
     }
 }
 
@@ -153,10 +154,7 @@ struct TaskCompletedRow: View {
                 .foregroundStyle(.tertiary)
         }
         .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(Color(.controlBackgroundColor).opacity(0.5))
-        )
+        .proCard(cornerRadius: PhotoscopeTheme.controlCorner)
     }
 }
 

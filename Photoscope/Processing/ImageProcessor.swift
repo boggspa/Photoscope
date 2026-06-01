@@ -11,7 +11,7 @@ enum ImageProcessor {
 
     /// Shared Metal-backed CIContext with extended linear sRGB working space
     /// to support high dynamic range (EDR) values for RAW highlight recovery.
-    static let ciContext = CIContext(options: [
+    nonisolated static let ciContext = CIContext(options: [
         .useSoftwareRenderer: false,
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB) as Any
     ])
@@ -23,7 +23,7 @@ enum ImageProcessor {
     ///   - source: Source CIImage to process (should be high-bit depth/float for RAW)
     ///   - nativeISO: Native ISO from EXIF for exposure calculation
     ///   - rawMetadata: Optional RAW metadata for intelligent recovery curves
-    static func apply(adjustments adj: ColorAdjustments, to source: CIImage,
+    nonisolated static func apply(adjustments adj: ColorAdjustments, to source: CIImage,
                       nativeISO: Int? = nil,
                       rawMetadata: RAWMetadata? = nil) -> CGImage? {
         let ci = applyToCIImage(adj, source: source, nativeISO: nativeISO, rawMetadata: rawMetadata)
@@ -38,7 +38,7 @@ enum ImageProcessor {
     ///   - source: Source CIImage
     ///   - nativeISO: Native ISO from EXIF for exposure calculation
     ///   - rawMetadata: Optional RAW metadata for intelligent recovery curves
-    static func applyToCIImage(_ adj: ColorAdjustments, source: CIImage,
+    nonisolated static func applyToCIImage(_ adj: ColorAdjustments, source: CIImage,
                                nativeISO: Int? = nil,
                                rawMetadata: RAWMetadata? = nil) -> CIImage {
         var img = source
@@ -209,7 +209,7 @@ enum ImageProcessor {
         return img
     }
 
-    private static func applyNoiseReduction(to img: CIImage,
+    nonisolated private static func applyNoiseReduction(to img: CIImage,
                                             luma: Float,
                                             chroma: Float,
                                             iso: Int,
@@ -236,7 +236,7 @@ enum ImageProcessor {
         return result.cropped(to: img.extent)
     }
 
-    private static func applyCoreImageNoiseReduction(to img: CIImage,
+    nonisolated private static func applyCoreImageNoiseReduction(to img: CIImage,
                                                      noiseLevel: Float,
                                                      sharpness: Float) -> CIImage {
         guard let f = CIFilter(name: "CINoiseReduction") else { return img }
@@ -246,7 +246,7 @@ enum ImageProcessor {
         return f.outputImage?.cropped(to: img.extent) ?? img
     }
 
-    private static func blendImages(from original: CIImage, to adjusted: CIImage, amount: Float) -> CIImage {
+    nonisolated private static func blendImages(from original: CIImage, to adjusted: CIImage, amount: Float) -> CIImage {
         let a = CGFloat(max(0, min(1, amount)))
         guard a > 0.001 else { return original }
         guard a < 0.999 else { return adjusted.cropped(to: original.extent) }
@@ -261,7 +261,88 @@ enum ImageProcessor {
         ])?.outputImage?.cropped(to: original.extent) ?? adjusted.cropped(to: original.extent)
     }
 
-    private static func buildSplitToneCube(_ splitTone: SplitToneSettings) -> Data {
+    /// Applies circular retouch spots in image space after base/layer compositing.
+    /// This is intentionally non-AI: clone copies pixels from a normalized source offset;
+    /// heal uses a lightweight color-blend approximation to preserve destination luminosity.
+    nonisolated static func applyRetouchSpots(_ spots: [RetouchSpot], to image: CIImage) -> CIImage {
+        guard !spots.isEmpty else { return image }
+        var result = image
+        let extent = image.extent
+        let minDimension = min(extent.width, extent.height)
+        guard minDimension > 1, extent.width > 1, extent.height > 1 else { return image }
+
+        for spot in spots {
+            let opacity = CGFloat(max(0, min(1, spot.opacity)))
+            let radius = CGFloat(max(0, spot.radius)) * minDimension
+            guard opacity > 0.001, radius > 0.5 else { continue }
+
+            let destX = extent.minX + CGFloat(max(0, min(1, spot.destination.x))) * extent.width
+            let destY = extent.minY + CGFloat(max(0, min(1, spot.destination.y))) * extent.height
+            let destination = CGPoint(x: destX, y: destY)
+
+            var source = CGPoint(
+                x: destination.x + CGFloat(spot.sourceOffset.dx) * extent.width,
+                y: destination.y + CGFloat(spot.sourceOffset.dy) * extent.height
+            )
+            source.x = max(extent.minX, min(extent.maxX, source.x))
+            source.y = max(extent.minY, min(extent.maxY, source.y))
+
+            let translatedSource = result
+                .transformed(by: CGAffineTransform(
+                    translationX: destination.x - source.x,
+                    y: destination.y - source.y
+                ))
+                .cropped(to: extent)
+
+            let patch: CIImage
+            switch spot.mode {
+            case .clone:
+                patch = translatedSource
+            case .heal:
+                patch = CIFilter(name: "CIColorBlendMode", parameters: [
+                    kCIInputImageKey: translatedSource,
+                    kCIInputBackgroundImageKey: result
+                ])?.outputImage?.cropped(to: extent) ?? translatedSource
+            }
+
+            let feather = CGFloat(max(0, min(1, spot.feather)))
+            let innerRadius = max(0, radius * (1 - feather))
+            let mask = retouchMask(
+                extent: extent,
+                center: destination,
+                innerRadius: innerRadius,
+                outerRadius: radius,
+                opacity: opacity
+            )
+
+            result = CIFilter(name: "CIBlendWithMask", parameters: [
+                kCIInputImageKey: patch,
+                kCIInputBackgroundImageKey: result,
+                kCIInputMaskImageKey: mask
+            ])?.outputImage?.cropped(to: extent) ?? result
+        }
+
+        return result.cropped(to: extent)
+    }
+
+    nonisolated private static func retouchMask(extent: CGRect,
+                                    center: CGPoint,
+                                    innerRadius: CGFloat,
+                                    outerRadius: CGFloat,
+                                    opacity: CGFloat) -> CIImage {
+        let gradient = CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": CIVector(x: center.x, y: center.y),
+            "inputRadius0": innerRadius,
+            "inputRadius1": max(innerRadius + 0.5, outerRadius),
+            "inputColor0": CIColor(red: opacity, green: opacity, blue: opacity, alpha: 1),
+            "inputColor1": CIColor(red: 0, green: 0, blue: 0, alpha: 1)
+        ])?.outputImage
+
+        return gradient?.cropped(to: extent)
+            ?? CIImage(color: CIColor(red: opacity, green: opacity, blue: opacity, alpha: 1)).cropped(to: extent)
+    }
+
+    nonisolated private static func buildSplitToneCube(_ splitTone: SplitToneSettings) -> Data {
         let n = 32
         let step = 1.0 / Float(n - 1)
         var floats = [Float](repeating: 0, count: n * n * n * 4)
@@ -337,7 +418,7 @@ enum ImageProcessor {
 
     // MARK: - Transform pipeline
 
-    private static func applyTransform(_ t: TransformSettings, to img: CIImage) -> CIImage {
+    nonisolated private static func applyTransform(_ t: TransformSettings, to img: CIImage) -> CIImage {
         var result = img
 
         // Flip H (mirror left–right)
@@ -387,7 +468,7 @@ enum ImageProcessor {
 
     /// Apply only transform operations (flip, rotate, crop) to a CIImage.
     /// Returns intermediate CGImage useful for before/after comparisons showing composition impact.
-    static func applyTransformsOnly(_ transforms: TransformSettings, to source: CIImage) -> CGImage? {
+    nonisolated static func applyTransformsOnly(_ transforms: TransformSettings, to source: CIImage) -> CGImage? {
         let transformed = applyTransform(transforms, to: source)
 
         // Convert back to CGImage for display (using current ciContext settings)
@@ -403,7 +484,7 @@ enum ImageProcessor {
     ///   - strength: Multiplier for all corrections (0.0-1.0)
     ///   - image: CIImage to apply corrections to
     /// - Returns: CIImage with lens corrections applied
-    private static func applyLensCorrections(_ profile: LensProfile, strength: Double, to image: CIImage) -> CIImage {
+    nonisolated private static func applyLensCorrections(_ profile: LensProfile, strength: Double, to image: CIImage) -> CIImage {
         var result = image
         let s = Float(strength)
 
@@ -418,21 +499,90 @@ enum ImageProcessor {
 
         // Apply vignetting correction (CIVignette with inverse logic)
         if profile.vignetteIntensity > 0.001 {
-            if let f = CIFilter(name: "CIVignette") {
-                f.setValue(result, forKey: kCIInputImageKey)
-                // Apply vignette to CORRECT existing vignetting (add light to edges)
-                f.setValue(Float(profile.vignetteIntensity) * s, forKey: kCIInputIntensityKey)
-                f.setValue(Float(profile.vignetteRadius), forKey: kCIInputRadiusKey)
-                if let o = f.outputImage { result = o }
-            }
+            result = applyLensVignetteCorrection(
+                to: result,
+                intensity: Float(profile.vignetteIntensity) * s,
+                radius: Float(profile.vignetteRadius)
+            )
         }
 
-        // Chromatic aberration correction is handled via custom color matrix
-        // In the FX pipeline, apply it as a separate effect if needed
-        // For now, CA correction is marked but not applied (would require custom shader or complex masking)
-        // Future: implement custom CA correction via color channel shifting
+        // Simple lateral chromatic aberration correction.
+        // Profile CA values are normalized small corrections, converted to sub-pixel channel shifts.
+        if profile.chromaticAberration > 0.001 {
+            result = applyLensChromaticAberrationCorrection(
+                to: result,
+                amount: Float(profile.chromaticAberration) * s
+            )
+        }
 
         return result
+    }
+
+    nonisolated private static func applyLensVignetteCorrection(to image: CIImage,
+                                                    intensity: Float,
+                                                    radius: Float) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 1, extent.height > 1 else { return image }
+
+        let amount = CGFloat(max(0, min(1, intensity)))
+        let radiusScale = CGFloat(max(0.5, min(2.0, radius)))
+        let center = CIVector(x: extent.midX, y: extent.midY)
+        let minDimension = min(extent.width, extent.height)
+        let startRadius = minDimension * (0.62 - radiusScale * 0.16)
+        let endRadius = max(extent.width, extent.height) * 0.72
+
+        guard let lift = CIFilter(name: "CIColorControls") else { return image }
+        lift.setValue(image, forKey: kCIInputImageKey)
+        lift.setValue(Float(amount * 0.28), forKey: "inputBrightness")
+        lift.setValue(Float(max(0.85, 1.0 - amount * 0.10)), forKey: "inputContrast")
+        guard let lifted = lift.outputImage else { return image }
+
+        guard let mask = CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": center,
+            "inputRadius0": max(1, startRadius),
+            "inputRadius1": max(startRadius + 1, endRadius),
+            "inputColor0": CIColor(red: 0, green: 0, blue: 0, alpha: 1),
+            "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ])?.outputImage?.cropped(to: extent) else { return image }
+
+        return CIFilter(name: "CIBlendWithMask", parameters: [
+            kCIInputImageKey: lifted,
+            kCIInputBackgroundImageKey: image,
+            kCIInputMaskImageKey: mask
+        ])?.outputImage?.cropped(to: extent) ?? image
+    }
+
+    nonisolated private static func applyLensChromaticAberrationCorrection(to image: CIImage,
+                                                               amount: Float) -> CIImage {
+        let extent = image.extent
+        let shift = CGFloat(max(0, min(0.5, amount)) * 2.0)
+        guard shift > 0.001 else { return image }
+
+        func channel(r: CGFloat, g: CGFloat, b: CGFloat) -> CIImage? {
+            CIFilter(name: "CIColorMatrix", parameters: [
+                kCIInputImageKey: image,
+                "inputRVector": CIVector(x: r, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+            ])?.outputImage
+        }
+
+        guard let rCh = channel(r: 1, g: 0, b: 0),
+              let gCh = channel(r: 0, g: 1, b: 0),
+              let bCh = channel(r: 0, g: 0, b: 1) else { return image }
+
+        let rShift = rCh.transformed(by: CGAffineTransform(translationX: -shift, y: 0)).cropped(to: extent)
+        let bShift = bCh.transformed(by: CGAffineTransform(translationX: shift, y: 0)).cropped(to: extent)
+        let rg = CIFilter(name: "CIAdditionCompositing", parameters: [
+            kCIInputImageKey: rShift,
+            kCIInputBackgroundImageKey: gCh
+        ])?.outputImage ?? image
+
+        return CIFilter(name: "CIAdditionCompositing", parameters: [
+            kCIInputImageKey: bShift,
+            kCIInputBackgroundImageKey: rg
+        ])?.outputImage?.cropped(to: extent) ?? image
     }
 
     // MARK: - Camera Profile
@@ -444,7 +594,7 @@ enum ImageProcessor {
     ///   - strength: Multiplier for color matrix blending (0.0-1.0)
     ///   - image: CIImage to apply profile to
     /// - Returns: CIImage with camera profile applied
-    private static func applyCameraProfile(_ profile: CameraProfile, strength: Double, to image: CIImage) -> CIImage {
+    nonisolated private static func applyCameraProfile(_ profile: CameraProfile, strength: Double, to image: CIImage) -> CIImage {
         guard let matrix = profile.colorMatrix1, matrix.count == 9 else { return image }
 
         var result = image
@@ -454,20 +604,24 @@ enum ImageProcessor {
         if let f = CIFilter(name: "CIColorMatrix") {
             f.setValue(result, forKey: kCIInputImageKey)
 
-            // Matrix is 3×3 in row-major order: [r0 r1 r2 g0 g1 g2 b0 b1 b2]
-            // Apply strength as multiplier on matrix diagonal for blending toward neutral
-            let rVector = CIVector(x: CGFloat(matrix[0]) * s,
-                                 y: CGFloat(matrix[1]),
-                                 z: CGFloat(matrix[2]),
-                                 w: 0)
-            let gVector = CIVector(x: CGFloat(matrix[3]),
-                                 y: CGFloat(matrix[4]) * s,
-                                 z: CGFloat(matrix[5]),
-                                 w: 0)
-            let bVector = CIVector(x: CGFloat(matrix[6]),
-                                 y: CGFloat(matrix[7]),
-                                 z: CGFloat(matrix[8]) * s,
-                                 w: 0)
+            // Matrix is 3×3 in row-major order: [r0 r1 r2 g0 g1 g2 b0 b1 b2].
+            // Blend every coefficient against identity so strength 0 is truly neutral.
+            func blended(_ value: Double, identity: CGFloat) -> CGFloat {
+                identity + (CGFloat(value) - identity) * s
+            }
+
+            let rVector = CIVector(x: blended(matrix[0], identity: 1),
+                                   y: blended(matrix[1], identity: 0),
+                                   z: blended(matrix[2], identity: 0),
+                                   w: 0)
+            let gVector = CIVector(x: blended(matrix[3], identity: 0),
+                                   y: blended(matrix[4], identity: 1),
+                                   z: blended(matrix[5], identity: 0),
+                                   w: 0)
+            let bVector = CIVector(x: blended(matrix[6], identity: 0),
+                                   y: blended(matrix[7], identity: 0),
+                                   z: blended(matrix[8], identity: 1),
+                                   w: 0)
             let aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
 
             f.setValue(rVector, forKey: "inputRVector")
@@ -484,7 +638,7 @@ enum ImageProcessor {
     // MARK: - Curves pipeline
 
     /// Pre-computed PCHIP (Fritsch-Carlson) spline for one curve channel.
-    struct CurveSpline {
+    nonisolated struct CurveSpline {
         private let xs: [Float]
         private let ys: [Float]
         private let ms: [Float]   // tangents
@@ -543,7 +697,7 @@ enum ImageProcessor {
     }
 
     /// Builds a 32³ separable colour cube for master + per-channel curves with optional luma preservation.
-    private static func buildCurvesCube(_ c: CurveAdjustments) -> Data {
+    nonisolated private static func buildCurvesCube(_ c: CurveAdjustments) -> Data {
         let identity = [CurvePoint(x:0,y:0), CurvePoint(x:1,y:1)]
         let sM = CurveSpline(c.master.enabled ? c.master.points : identity)
         let sR = CurveSpline(c.red.enabled    ? c.red.points    : identity)
@@ -585,7 +739,7 @@ enum ImageProcessor {
 
     // MARK: - FX pipeline
 
-    private static func applyFX(_ fx: FXSettings, to input: CIImage) -> CIImage {
+    nonisolated private static func applyFX(_ fx: FXSettings, to input: CIImage) -> CIImage {
         var img = input
 
         // Gaussian blur (applied before sharpening so both can coexist)
@@ -719,7 +873,7 @@ enum ImageProcessor {
         return img
     }
 
-    private static func applyFilmColorProfile(_ profile: FilmColorProfile, intensity: Float, to img: CIImage) -> CIImage {
+    nonisolated private static func applyFilmColorProfile(_ profile: FilmColorProfile, intensity: Float, to img: CIImage) -> CIImage {
         let i = CGFloat(max(0, min(1, intensity)))
         let values: (r: CGFloat, g: CGFloat, b: CGFloat, biasR: CGFloat, biasG: CGFloat, biasB: CGFloat) = {
             switch profile {
@@ -756,7 +910,7 @@ enum ImageProcessor {
         return f.outputImage ?? img
     }
 
-    private static func applyFilmTonePreset(_ preset: TonePreset, to img: CIImage) -> CIImage {
+    nonisolated private static func applyFilmTonePreset(_ preset: TonePreset, to img: CIImage) -> CIImage {
         let points: [CIVector] = {
             switch preset {
             case .neutral:
@@ -788,7 +942,7 @@ enum ImageProcessor {
         return f.outputImage ?? img
     }
 
-    private static func applyFilmTint(to img: CIImage, amount: Float) -> CIImage {
+    nonisolated private static func applyFilmTint(to img: CIImage, amount: Float) -> CIImage {
         let tint = CGFloat(max(-1, min(1, amount)))
         guard let f = CIFilter(name: "CIColorMatrix") else { return img }
         f.setValue(img, forKey: kCIInputImageKey)
@@ -800,7 +954,7 @@ enum ImageProcessor {
         return f.outputImage ?? img
     }
 
-    private static func applySplitTone(to img: CIImage, shadows: Float, highlights: Float) -> CIImage {
+    nonisolated private static func applySplitTone(to img: CIImage, shadows: Float, highlights: Float) -> CIImage {
         let n = 16
         let step = 1.0 / Float(n - 1)
         var floats = [Float](repeating: 0, count: n * n * n * 4)
@@ -845,7 +999,7 @@ enum ImageProcessor {
         return f.outputImage ?? img
     }
 
-    private static func applyHalation(to img: CIImage, amount: Float, radius: Float, warmth: Float) -> CIImage {
+    nonisolated private static func applyHalation(to img: CIImage, amount: Float, radius: Float, warmth: Float) -> CIImage {
         guard let bloom = CIFilter(name: "CIBloom") else { return img }
         bloom.setValue(img, forKey: kCIInputImageKey)
         bloom.setValue(max(0, amount) * 0.85, forKey: "inputIntensity")
@@ -865,7 +1019,7 @@ enum ImageProcessor {
         return glow.cropped(to: img.extent)
     }
 
-    private static func applyGrain(to img: CIImage, amount: Float, size: Float, chroma: Float) -> CIImage {
+    nonisolated private static func applyGrain(to img: CIImage, amount: Float, size: Float, chroma: Float) -> CIImage {
         guard let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return img }
         // Tile at grain size, crop to image extent
         let tiled = noise
@@ -889,7 +1043,7 @@ enum ImageProcessor {
         ])?.outputImage?.cropped(to: img.extent) ?? img
     }
 
-    private static func applyChromaticAberration(to img: CIImage, amount: Float) -> CIImage {
+    nonisolated private static func applyChromaticAberration(to img: CIImage, amount: Float) -> CIImage {
         let ext = img.extent
         let d = CGFloat(amount)
         // Extract individual channels (all other channels zeroed)
@@ -918,7 +1072,7 @@ enum ImageProcessor {
     // MARK: - Hue vs Hue colour-cube builder
 
     /// Builds a 32³ RGBA-float colour cube applying per-band hue rotation and saturation.
-    private static func buildHvHCube(_ hvh: HueVsHue) -> Data {
+    nonisolated private static func buildHvHCube(_ hvh: HueVsHue) -> Data {
         let n = 32
         let bands: [(center: Float, hueShift: Float, satAdj: Float)] = [
             (  0, Float(hvh.red.hue),     Float(hvh.red.sat)),
@@ -961,7 +1115,7 @@ enum ImageProcessor {
     }
 
     /// Weighted-average hue shift: cosine falloff within ±60° of each target.
-    private static func hueShift(h: Float, targets: [(center: Float, shift: Float)]) -> Float {
+    nonisolated private static func hueShift(h: Float, targets: [(center: Float, shift: Float)]) -> Float {
         var totalWeight: Float = 0
         var weightedShift: Float = 0
         for t in targets {
@@ -977,7 +1131,7 @@ enum ImageProcessor {
 
     // MARK: - HSV helpers
 
-    private static func rgbToHSV(_ r: Float, _ g: Float, _ b: Float) -> (h: Float, s: Float, v: Float) {
+    nonisolated private static func rgbToHSV(_ r: Float, _ g: Float, _ b: Float) -> (h: Float, s: Float, v: Float) {
         let maxC = max(r, g, b), minC = min(r, g, b), delta = maxC - minC
         let v = maxC
         let s = maxC > 0 ? delta / maxC : 0
@@ -990,7 +1144,7 @@ enum ImageProcessor {
         return (h, s, v)
     }
 
-    private static func hsvToRGB(_ h: Float, _ s: Float, _ v: Float) -> (Float, Float, Float) {
+    nonisolated private static func hsvToRGB(_ h: Float, _ s: Float, _ v: Float) -> (Float, Float, Float) {
         guard s > 0 else { return (v, v, v) }
         let sector = Int(h / 60) % 6
         let f = h / 60 - Float(Int(h / 60))
@@ -1008,7 +1162,7 @@ enum ImageProcessor {
     // MARK: - Recovery Curve Interpolation
 
     /// Interpolate a recovery curve value at a specific X position.
-    private static func interpolateRecoveryCurve(
+    nonisolated private static func interpolateRecoveryCurve(
         _ curve: [(x: Float, y: Float)],
         at x: Float
     ) -> Float {
@@ -1043,7 +1197,7 @@ enum ImageProcessor {
     /// - Low ISO (100-400): multiplier 1.0× (minimal denoise, preserve detail)
     /// - Mid ISO (400-3200): multiplier scales 1.0× → 2.0× (balanced)
     /// - High ISO (3200+): multiplier 2.0× → 4.0× (aggressive denoise)
-    private static func calculateISONoiseMultiplier(_ selectedISO: Int, nativeISO: Int?) -> Float {
+    nonisolated private static func calculateISONoiseMultiplier(_ selectedISO: Int, nativeISO: Int?) -> Float {
         // Default multiplier if we can't determine actual ISO
         guard selectedISO > 0 else { return 1.0 }
 

@@ -5,6 +5,7 @@
 
 import SwiftUI
 import CoreImage
+import AppKit
 
 struct ImageViewportView: View {
     @EnvironmentObject var appState: AppState
@@ -18,13 +19,22 @@ struct ImageViewportView: View {
     @State private var showSplit:  Bool    = false
     @State private var splitRatio: CGFloat = 0.5
 
+    /// Local culling reference snapshot for quick viewport comparisons.
+    @State private var referenceImage: CGImage?
+    @State private var referenceName:  String = "Reference"
+    @State private var showReferenceCompare: Bool = false
+
     /// Red-tinted mask overlay image (recomputed when mask / selection changes).
     @State private var maskOverlayImage: CGImage?
     @State private var maskTask: Task<Void, Never>?
 
+    /// One-shot white-balance sampling mode, entered from the color panel.
+    @State private var isWhiteBalancePickMode = false
+
     var body: some View {
         ZStack {
-            Color(white: 0.1).ignoresSafeArea()
+            PhotoscopeTheme.viewportBackground
+                .ignoresSafeArea()
 
             // Determine which image to show: processed (full), preview (while loading), or none
             let imageToShow = appState.processedImage ?? appState.previewImage
@@ -121,47 +131,118 @@ struct ImageViewportView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .padding(12)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            .proGlassPanel(cornerRadius: 10)
+                        }
+
+                        // ── Compact culling reference compare overlay ────────────────
+                        if showReferenceCompare, let referenceImage {
+                            ReferenceCompareOverlay(
+                                referenceImage: referenceImage,
+                                currentImage: cgImg,
+                                referenceName: referenceName,
+                                currentName: appState.selectedPhoto?.url.deletingPathExtension().lastPathComponent ?? "Current",
+                                onClose: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        showReferenceCompare = false
+                                    }
+                                }
+                            )
+                            .padding(18)
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .topTrailing)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                            .allowsHitTesting(true)
+                        }
+
+                        if isWhiteBalancePickMode {
+                            WhiteBalancePickOverlay()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 0, coordinateSpace: .named("viewport"))
+                                        .onEnded { value in
+                                            sampleWhiteBalance(at: value.location, in: geo.size, image: cgImg)
+                                        }
+                                )
+                                .transition(.opacity)
                         }
                     }
                 }
                 .coordinateSpace(name: "viewport")
 
-                // ── Before/After toggle — top centre ─────────────────────
+                // ── Workspace mode rail — top centre ─────────────────────
                 VStack {
                     HStack {
                         Spacer()
-                        Button {
+                        WorkspaceTopRail()
+                        Spacer()
+                    }
+                    .padding(.top, 10)
+                    Spacer()
+                }
+
+                // ── Culling reference controls — top right ────────────────
+                VStack {
+                    HStack {
+                        Spacer()
+                        ReferenceControlPill(
+                            hasReference: referenceImage != nil,
+                            isShowingCompare: showReferenceCompare,
+                            canPinReference: appState.processedImage != nil,
+                            onPinReference: {
+                                guard let processed = appState.processedImage else { return }
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    referenceImage = processed
+                                    referenceName = appState.selectedPhoto?.url.deletingPathExtension().lastPathComponent ?? "Reference"
+                                    showReferenceCompare = true
+                                }
+                            },
+                            onToggleCompare: {
+                                guard referenceImage != nil else { return }
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    showReferenceCompare.toggle()
+                                }
+                            },
+                            onClearReference: {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    referenceImage = nil
+                                    showReferenceCompare = false
+                                    referenceName = "Reference"
+                                }
+                            }
+                        )
+                    }
+                    .padding(.top, 12)
+                    .padding(.trailing, 18)
+                    Spacer()
+                }
+
+                // ── Floating viewport dock ────────────────────────────────
+                VStack {
+                    Spacer()
+                    ViewportControlDock(
+                        showSplit: showSplit,
+                        scale: scale,
+                        hasLayer: appState.selectedLayer != nil,
+                        showMask: appState.showMaskOverlay,
+                        isProcessing: appState.isProcessing,
+                        onToggleSplit: {
                             withAnimation(.easeInOut(duration: 0.15)) {
                                 showSplit.toggle()
                                 if !showSplit { splitRatio = 0.5 }
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "rectangle.split.2x1")
-                                    .font(.system(size: 11))
-                                Text(showSplit ? "Split" : "Before / After")
-                                    .font(.system(size: 10))
+                        },
+                        onFit: { resetView() },
+                        onActualSize: {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                scale = 1
+                                baseScale = 1
+                                offset = .zero
                             }
-                            .foregroundStyle(showSplit ? Color.accentColor : .primary)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(.regularMaterial, in: Capsule())
-                        Spacer()
-                    }
-                    .padding(.top, 8)
-                    Spacer()
-                }
-
-                // ── Zoom HUD — bottom right ───────────────────────────────
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        zoomHUD.padding(12)
-                    }
+                        },
+                        onToggleMask: { appState.showMaskOverlay.toggle() }
+                    )
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 18)
                 }
 
             } else if appState.isProcessing {
@@ -175,11 +256,13 @@ struct ImageViewportView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 44))
-                        .foregroundStyle(.quaternary)
+                        .foregroundStyle(PhotoscopeTheme.textTertiary)
                     Text("No image selected")
                         .font(.callout)
-                        .foregroundStyle(.quaternary)
+                        .foregroundStyle(PhotoscopeTheme.textTertiary)
                 }
+                .padding(22)
+                .proGlassPanel(cornerRadius: 18)
             }
         }
         .clipped()
@@ -187,6 +270,100 @@ struct ImageViewportView: View {
         .onChange(of: appState.selectedLayerID)    { updateMaskOverlay() }
         .onChange(of: appState.selectedLayer?.mask) { updateMaskOverlay() }
         .onChange(of: appState.imageVersion)        { if appState.showMaskOverlay { updateMaskOverlay() } }
+        .onReceive(NotificationCenter.default.publisher(for: .photoscopeWhiteBalancePickRequested)) { _ in
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isWhiteBalancePickMode.toggle()
+            }
+        }
+    }
+
+    // MARK: - White balance picker
+
+    private func sampleWhiteBalance(at location: CGPoint, in viewportSize: CGSize, image: CGImage) {
+        let aspect = CGFloat(image.width) / CGFloat(image.height)
+        let baseRect = fittedImageRect(in: viewportSize, aspect: aspect)
+        let displayedRect = CGRect(
+            x: baseRect.midX - (baseRect.width * scale / 2) + offset.width,
+            y: baseRect.midY - (baseRect.height * scale / 2) + offset.height,
+            width: baseRect.width * scale,
+            height: baseRect.height * scale
+        )
+
+        guard displayedRect.contains(location) else {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isWhiteBalancePickMode = false
+            }
+            return
+        }
+
+        let normalizedX = (location.x - displayedRect.minX) / displayedRect.width
+        let normalizedY = (location.y - displayedRect.minY) / displayedRect.height
+        let pixelX = Int((normalizedX * CGFloat(image.width)).rounded())
+        let pixelY = Int((normalizedY * CGFloat(image.height)).rounded())
+
+        guard let sample = averageColor(aroundX: pixelX, y: pixelY, in: image) else {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isWhiteBalancePickMode = false
+            }
+            return
+        }
+
+        var adjustments = appState.activeAdjustments
+        let currentWB = adjustments.whiteBalance
+        let currentTint = adjustments.tint
+
+        let redBlueBias = sample.blue - sample.red
+        let greenMagentaBias = sample.green - ((sample.red + sample.blue) * 0.5)
+        let wbDelta = max(-900, min(900, redBlueBias * 2200))
+        let tintDelta = max(-35, min(35, greenMagentaBias * 90))
+
+        adjustments.whiteBalance = max(2000, min(12000, currentWB + wbDelta))
+        adjustments.tint = max(-150, min(150, currentTint + tintDelta))
+        appState.activeAdjustments = adjustments
+
+        withAnimation(.easeInOut(duration: 0.15)) {
+            isWhiteBalancePickMode = false
+        }
+    }
+
+    private func averageColor(aroundX x: Int, y: Int, in image: CGImage) -> (red: Double, green: Double, blue: Double)? {
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let radius = 4
+        var red = 0.0
+        var green = 0.0
+        var blue = 0.0
+        var count = 0.0
+
+        for sampleY in max(0, y - radius)...min(image.height - 1, y + radius) {
+            for sampleX in max(0, x - radius)...min(image.width - 1, x + radius) {
+                guard let color = bitmap.colorAt(x: sampleX, y: sampleY)?.usingColorSpace(.deviceRGB) else { continue }
+                red += Double(color.redComponent)
+                green += Double(color.greenComponent)
+                blue += Double(color.blueComponent)
+                count += 1
+            }
+        }
+
+        guard count > 0 else { return nil }
+        return (red / count, green / count, blue / count)
+    }
+
+    private func fittedImageRect(in viewportSize: CGSize, aspect: CGFloat) -> CGRect {
+        let viewportAspect = viewportSize.width / max(viewportSize.height, 1)
+        let size: CGSize
+
+        if viewportAspect > aspect {
+            size = CGSize(width: viewportSize.height * aspect, height: viewportSize.height)
+        } else {
+            size = CGSize(width: viewportSize.width, height: viewportSize.width / aspect)
+        }
+
+        return CGRect(
+            x: (viewportSize.width - size.width) / 2,
+            y: (viewportSize.height - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
     }
 
     // MARK: - Mask overlay
@@ -301,6 +478,135 @@ struct ImageViewportView: View {
         withAnimation(.spring(duration: 0.25)) {
             scale = 1; baseScale = 1
             offset = .zero; dragOrigin = .zero
+        }
+    }
+}
+
+private struct WhiteBalancePickOverlay: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.08)
+
+            VStack(spacing: 8) {
+                Image(systemName: "eyedropper.halffull")
+                    .font(.system(size: 18, weight: .semibold))
+                Text("Click a neutral area")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Samples the displayed image and nudges WB + Tint")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .proGlassPanel(cornerRadius: 14)
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+// MARK: - Culling reference compare
+
+private struct ReferenceControlPill: View {
+    let hasReference: Bool
+    let isShowingCompare: Bool
+    let canPinReference: Bool
+    let onPinReference: () -> Void
+    let onToggleCompare: () -> Void
+    let onClearReference: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onPinReference) {
+                Label(hasReference ? "Update Ref" : "Pin Ref", systemImage: hasReference ? "pin.fill" : "pin")
+                    .labelStyle(.titleAndIcon)
+            }
+            .disabled(!canPinReference)
+            .help("Pin the current processed image as the culling reference")
+
+            Button(action: onToggleCompare) {
+                Label(isShowingCompare ? "Hide" : "Compare", systemImage: "rectangle.split.2x1")
+                    .labelStyle(.titleAndIcon)
+            }
+            .disabled(!hasReference)
+            .help("Show or hide the reference compare overlay")
+
+            if hasReference {
+                Button(action: onClearReference) {
+                    Image(systemName: "xmark")
+                }
+                .help("Clear pinned reference")
+            }
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .proGlassPanel(cornerRadius: 14)
+        .opacity(canPinReference || hasReference ? 1 : 0.55)
+    }
+}
+
+private struct ReferenceCompareOverlay: View {
+    let referenceImage: CGImage
+    let currentImage: CGImage
+    let referenceName: String
+    let currentName: String
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Culling Compare", systemImage: "pin.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(PhotoscopeTheme.textPrimary)
+
+                Spacer()
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(PhotoscopeTheme.textSecondary)
+            }
+
+            HStack(spacing: 10) {
+                compareTile(title: "REFERENCE", name: referenceName, image: referenceImage)
+                compareTile(title: "CURRENT", name: currentName, image: currentImage)
+            }
+        }
+        .padding(12)
+        .frame(width: 360)
+        .proGlassPanel(cornerRadius: 18)
+        .shadow(color: .black.opacity(0.28), radius: 22, x: 0, y: 14)
+    }
+
+    private func compareTile(title: String, name: String, image: CGImage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .bottomLeading) {
+                Image(nsImage: NSImage(cgImage: image, size: .zero))
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 160, height: 118)
+                    .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                Text(title)
+                    .font(.system(size: 8, weight: .black))
+                    .tracking(0.8)
+                    .foregroundStyle(.white.opacity(0.82))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                    .padding(6)
+            }
+
+            Text(name)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(PhotoscopeTheme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(width: 160, alignment: .leading)
         }
     }
 }

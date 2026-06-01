@@ -9,7 +9,7 @@ import Foundation
 ///
 /// Stores distortion, chromatic aberration, and vignetting corrections
 /// that can be automatically applied based on lens EXIF metadata.
-struct LensProfile: Codable, Identifiable, Equatable {
+nonisolated struct LensProfile: Codable, Identifiable, Equatable {
     // MARK: - Identity
 
     let id: UUID

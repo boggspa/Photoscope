@@ -8,7 +8,7 @@ import AppKit
 import ImageIO
 
 /// Lightweight metadata for a single image, extracted once on import
-struct ImageMetadata: Codable, Identifiable, Hashable {
+nonisolated struct ImageMetadata: Codable, Identifiable, Hashable {
     let id: UUID
     let filename: String
     let fileURL: URL
@@ -95,7 +95,7 @@ struct ImageMetadata: Codable, Identifiable, Hashable {
 }
 
 /// Index of all imported images in the current session
-final class ImageLibraryIndex: Codable {
+nonisolated final class ImageLibraryIndex: Codable {
     let version: Int = 1
     var images: [ImageMetadata] = []
     var lastIndexedDate: Date = Date()

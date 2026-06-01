@@ -29,7 +29,7 @@ struct FXSection: View {
                     if !fx.isIdentity {
                         // Active indicator dot
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(PhotoscopeTheme.accent)
                             .frame(width: 5, height: 5)
                     }
                     Spacer()
@@ -126,7 +126,7 @@ private struct FXGroupHeader: View {
 }
 
 private struct FXDivider: View {
-    var body: some View { Divider().padding(.horizontal, 8).padding(.top, 2) }
+    var body: some View { HairlineDivider().padding(.horizontal, 8).padding(.top, 2) }
 }
 
 struct FXSlider: View {

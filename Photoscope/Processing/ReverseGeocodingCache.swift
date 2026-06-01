@@ -6,14 +6,14 @@
 
 import Foundation
 
-struct CachedGeocodeEntry: Codable {
+struct CachedGeocodeEntry: Codable, Sendable {
     let latitude: Double
     let longitude: Double
     let address: String
     let timestamp: Date
 
     /// Returns true if entry is older than 30 days
-    var isStale: Bool {
+    nonisolated var isStale: Bool {
         let thirtyDaysAgo = Date(timeIntervalSinceNow: -30 * 24 * 60 * 60)
         return timestamp < thirtyDaysAgo
     }
@@ -25,7 +25,7 @@ actor ReverseGeocodingCache {
     private var cache: [String: CachedGeocodeEntry] = [:]
     private let cacheFileURL: URL
 
-    nonisolated init() {
+    init() {
         let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let photoscopeDir = supportDir.appendingPathComponent("Photoscope", isDirectory: true)
 
@@ -35,9 +35,7 @@ actor ReverseGeocodingCache {
         cacheFileURL = photoscopeDir.appendingPathComponent("reverse-geocode-cache.json")
 
         // Initialize by loading from disk
-        Task {
-            await loadFromDisk()
-        }
+        cache = Self.loadCache(from: cacheFileURL)
     }
 
     /// Looks up a cached address for given coordinates
@@ -47,7 +45,7 @@ actor ReverseGeocodingCache {
             // Remove stale entries
             if let entry = cache[key], entry.isStale {
                 cache.removeValue(forKey: key)
-                Task { await saveToDisk() }
+                saveToDisk()
             }
             return nil
         }
@@ -63,19 +61,19 @@ actor ReverseGeocodingCache {
             address: address,
             timestamp: Date()
         )
-        Task { await saveToDisk() }
+        saveToDisk()
     }
 
     /// Clears all cached entries
     func clear() {
         cache.removeAll()
-        Task { await saveToDisk() }
+        saveToDisk()
     }
 
     /// Removes stale entries (older than 30 days)
     func removeStaleEntries() {
         cache = cache.filter { !$0.value.isStale }
-        Task { await saveToDisk() }
+        saveToDisk()
     }
 
     // MARK: - Private
@@ -85,9 +83,9 @@ actor ReverseGeocodingCache {
         String(format: "%.4f,%.4f", lat, lng)
     }
 
-    private func loadFromDisk() {
+    private nonisolated static func loadCache(from cacheFileURL: URL) -> [String: CachedGeocodeEntry] {
         guard FileManager.default.fileExists(atPath: cacheFileURL.path) else {
-            return
+            return [:]
         }
 
         do {
@@ -95,11 +93,12 @@ actor ReverseGeocodingCache {
             let entries = try JSONDecoder().decode([CachedGeocodeEntry].self, from: data)
 
             // Convert array back to dictionary, filtering out stale entries
-            cache = Dictionary(uniqueKeysWithValues: entries.filter { !$0.isStale }.map { entry in
+            return Dictionary(uniqueKeysWithValues: entries.filter { !$0.isStale }.map { entry in
                 (Self.cacheKey(lat: entry.latitude, lng: entry.longitude), entry)
             })
         } catch {
             print("Failed to load reverse geocoding cache: \(error)")
+            return [:]
         }
     }
 
